@@ -188,6 +188,63 @@ class TestTenantConfiguration(unittest.TestCase):
             self.assertEqual(manager.verify_tenant_smartgraph_partition(tenant), expected, graphs)
             self.assertEqual(manager.database.created, [], "scale-out must not create a graph")
 
+    def test_unified_smartgraph_is_created_disjoint(self):
+        """The unified SmartGraph is requested as disjoint, with isDisjoint inside options (FR3.1)."""
+        from src.database.database_deployment import create_disjoint_smartgraph
+
+        class FakeResponse:
+            is_success = True
+
+        class FakeGraph:
+            def __init__(self, props):
+                self._props = props
+
+            def properties(self):
+                return self._props
+
+        class FakeConn:
+            def __init__(self):
+                self.requests = []
+
+            def send_request(self, request):
+                self.requests.append(request)
+                return FakeResponse()
+
+        class FakeDatabase:
+            def __init__(self, props):
+                self.conn = FakeConn()
+                self._props = props
+
+            def graph(self, name):
+                return FakeGraph(self._props)
+
+        edge_definitions = [{
+            "edge_collection": "type",
+            "from_vertex_collections": ["DeviceProxyOut"],
+            "to_vertex_collections": ["Class"],
+        }]
+        db = FakeDatabase({"smart": True, "disjoint": True, "smart_field": "tenantId"})
+        create_disjoint_smartgraph(db, name="network_assets_smartgraph", edge_definitions=edge_definitions,
+                                   smart_field="tenantId", satellites=["Class"])
+
+        request = db.conn.requests[0]
+        self.assertEqual((request.method, request.endpoint), ("post", "/_api/gharial"))
+        body = request.data
+        self.assertTrue(body["isSmart"])
+        # The server reads isDisjoint only from options; at the top level it is ignored
+        self.assertNotIn("isDisjoint", body)
+        self.assertEqual(body["options"], {"isDisjoint": True, "smartGraphAttribute": "tenantId",
+                                           "satellites": ["Class"]})
+        self.assertEqual(body["edgeDefinitions"],
+                         [{"collection": "type", "from": ["DeviceProxyOut"], "to": ["Class"]}])
+
+        # A graph the server did not make disjoint is an error, not a silent success
+        not_disjoint = FakeDatabase({"smart": True, "disjoint": False, "smart_field": "tenantId"})
+        with self.assertRaises(RuntimeError):
+            create_disjoint_smartgraph(not_disjoint, name="network_assets_smartgraph",
+                                       edge_definitions=edge_definitions,
+                                       smart_field="tenantId", satellites=["Class"])
+
 
 class TestDataGeneration(unittest.TestCase):
     """Test data generation functionality."""

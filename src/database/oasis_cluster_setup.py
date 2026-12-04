@@ -252,7 +252,8 @@ class OasisClusterManager:
             if not properties.get("disjoint"):
                 logger.warning(
                     f"Graph '{graph_name}' is not disjoint; tenant partitions "
-                    f"are not isolated at the shard level"
+                    f"are not isolated at the shard level. Disjointness is fixed "
+                    f"at creation: redeploy to recreate the graph as disjoint"
                 )
 
             logger.info(f"[DONE] Tenant {tenant_config.tenant_id} partitioned in SmartGraph '{graph_name}'")
