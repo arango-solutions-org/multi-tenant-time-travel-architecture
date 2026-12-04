@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Any
 from arango import ArangoClient
+from arango.exceptions import GraphCreateError
+from arango.request import Request
 
 # Import centralized credentials and configuration
 from src.config.centralized_credentials import CredentialsManager
@@ -24,6 +26,54 @@ from src.ttl.ttl_config import (create_ttl_configuration, create_demo_ttl_config
 from src.ttl.ttl_constants import DEFAULT_TTL_DAYS, TTLConstants
 
 logger = logging.getLogger(__name__)
+
+
+def create_disjoint_smartgraph(database, name: str, edge_definitions: List[Dict[str, Any]],
+                               smart_field: str, satellites: List[str]):
+    """
+    Create a Disjoint SmartGraph and confirm the server made it disjoint.
+
+    python-arango's create_graph(disjoint=True) sends ``isDisjoint`` at the top
+    level of the request body, but the server reads it from ``options`` (HTTP
+    API: POST /_api/gharial) and silently ignores it elsewhere, so the driver
+    call creates an ordinary SmartGraph. This sends the documented body
+    directly over the driver's connection.
+
+    Raises:
+        GraphCreateError: if the server rejects the request.
+        RuntimeError: if the created graph is not a disjoint SmartGraph on
+            ``smart_field``.
+    """
+    body = {
+        "name": name,
+        "isSmart": True,
+        "edgeDefinitions": [
+            {
+                "collection": d["edge_collection"],
+                "from": d["from_vertex_collections"],
+                "to": d["to_vertex_collections"],
+            }
+            for d in edge_definitions
+        ],
+        "options": {
+            "isDisjoint": True,
+            "smartGraphAttribute": smart_field,
+            "satellites": satellites,
+        },
+    }
+    request = Request(method="post", endpoint="/_api/gharial", data=body)
+    response = database.conn.send_request(request)
+    if not response.is_success:
+        raise GraphCreateError(response, request)
+
+    properties = database.graph(name).properties()
+    if not properties.get("disjoint") or properties.get("smart_field") != smart_field:
+        raise RuntimeError(
+            f"Graph '{name}' was created but is not a disjoint SmartGraph on "
+            f"'{smart_field}' (disjoint={properties.get('disjoint')}, "
+            f"smart_field={properties.get('smart_field')})"
+        )
+    return database.graph(name)
 
 
 class DatabaseDeployment:
@@ -433,17 +483,22 @@ class DatabaseDeployment:
             # This follows ArangoDB's SmartGraph -> Satellite pattern for optimal performance
             
             try:
-                # Create the unified SmartGraph with tenantId as smartGraphAttribute
-                graph = self.database.create_graph(
+                # Create the unified SmartGraph as a DISJOINT SmartGraph sharded on
+                # tenantId: each tenant is a disjoint partition and the server rejects
+                # edges between vertices with different tenantId values (FR3.1).
+                # Class is declared as the graph's satellite collection so
+                # proxy -> Class `type` edges stay allowed.
+                create_disjoint_smartgraph(
+                    self.database,
                     name=smartgraph_name,
                     edge_definitions=edge_definitions,
-                    smart=True,
-                    smart_field=DatabaseConstants().SMARTGRAPH_ATTRIBUTE  # tenant-based sharding
+                    smart_field=DatabaseConstants().SMARTGRAPH_ATTRIBUTE,
+                    satellites=[self.app_config.get_collection_name("classes")],
                 )
-                
+
                 logger.info(f"   [DONE] Created unified SmartGraph: {smartgraph_name}")
                 logger.info(f"          Smart attribute: tenantId")
-                logger.info(f"          Tenant isolation: Automatic via smartGraphAttribute")
+                logger.info(f"          Tenant isolation: disjoint partition per tenantId")
                 
                 # Create satellite graph for taxonomy (shared across all tenants)
                 satellite_graph_name = "taxonomy_satellite_graph"
