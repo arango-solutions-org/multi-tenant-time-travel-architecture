@@ -109,11 +109,13 @@ class TenantNamingConvention:
     
     @property
     def smartgraph_name(self) -> str:
-        return f"tenant_{self.tenant_id}_network_assets"
-    
+        # Every tenant lives in the same unified SmartGraph; the tenant is a
+        # disjoint partition of it, selected by the tenantId value (FR3.1).
+        return DatabaseConstants().UNIFIED_SMARTGRAPH_NAME
+
     @property
     def smartgraph_attribute(self) -> str:
-        return "tenantId"
+        return DatabaseConstants().SMARTGRAPH_ATTRIBUTE
     
     # camelCase collection names (shared across all tenants)
     @property 
@@ -467,10 +469,12 @@ def validate_tenant_isolation(config1: TenantConfig, config2: TenantConfig) -> b
     # Database is shared - this is expected for disjoint smartgraphs
     assert naming1.database_name == naming2.database_name, "Tenants should share database"
     
-    # Check smartgraph isolation - each tenant has unique smartgraph
-    if naming1.smartgraph_name == naming2.smartgraph_name:
+    # Tenants share one unified SmartGraph; isolation comes from distinct
+    # tenantId values, each a disjoint partition of that graph (FR3.1)
+    if config1.tenant_id == config2.tenant_id:
         return False
-    
+    assert naming1.smartgraph_name == naming2.smartgraph_name, "Tenants should share the unified SmartGraph"
+
     # With standardized tenantId, smartgraph attributes are now the same for all tenants
     # Isolation is provided by the tenantId value, not by different attribute names
     assert naming1.smartgraph_attribute == naming2.smartgraph_attribute == "tenantId", "Should use standardized tenantId"

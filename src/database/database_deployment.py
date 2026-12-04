@@ -19,6 +19,7 @@ from arango import ArangoClient
 # Import centralized credentials and configuration
 from src.config.centralized_credentials import CredentialsManager
 from src.config.config_management import get_config, NamingConvention
+from src.config.generation_constants import DatabaseConstants
 from src.ttl.ttl_config import (create_ttl_configuration, create_demo_ttl_configuration, TTLManager)
 from src.ttl.ttl_constants import DEFAULT_TTL_DAYS, TTLConstants
 
@@ -358,7 +359,7 @@ class DatabaseDeployment:
             logger.info(f"\n[GRAPH] Creating unified SmartGraph for multi-tenant isolation...")
             
             # Single SmartGraph name for all tenants
-            smartgraph_name = "network_assets_smartgraph"
+            smartgraph_name = DatabaseConstants().UNIFIED_SMARTGRAPH_NAME
             
             # Check if SmartGraph already exists
             if self.database.has_graph(smartgraph_name):
@@ -437,7 +438,7 @@ class DatabaseDeployment:
                     name=smartgraph_name,
                     edge_definitions=edge_definitions,
                     smart=True,
-                    smart_field="tenantId"  # This enables tenant-based sharding
+                    smart_field=DatabaseConstants().SMARTGRAPH_ATTRIBUTE  # tenant-based sharding
                 )
                 
                 logger.info(f"   [DONE] Created unified SmartGraph: {smartgraph_name}")
