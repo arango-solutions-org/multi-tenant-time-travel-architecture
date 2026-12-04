@@ -126,7 +126,8 @@ class TestTenantConfiguration(unittest.TestCase):
         # Test W3C OWL compliance
         self.assertEqual(naming.device_collection, "Device")
         self.assertEqual(naming.has_connection_collection, "hasConnection")
-        self.assertTrue(naming.smartgraph_name.startswith(f"tenant_{tenant_id}"))
+        # All tenants share the unified SmartGraph (FR3.1)
+        self.assertEqual(naming.smartgraph_name, "network_assets_smartgraph")
         # Database name is configurable, just verify it's not empty
         self.assertTrue(len(naming.database_name) > 0)
     
@@ -142,6 +143,50 @@ class TestTenantConfiguration(unittest.TestCase):
         
         # Verify tenant_id is unique and present in config
         self.assertTrue(len(tenant_config.tenant_id) > 0)
+
+    def test_scale_out_uses_unified_smartgraph(self):
+        """Adding a tenant checks the unified SmartGraph and never creates a graph (FR3.1)."""
+        from src.config.tenant_config import validate_tenant_isolation
+        from src.database.oasis_cluster_setup import OasisClusterManager
+
+        class FakeGraph:
+            def __init__(self, props):
+                self._props = props
+
+            def properties(self):
+                return self._props
+
+        class FakeDatabase:
+            def __init__(self, graphs):
+                self.graphs = graphs
+                self.created = []
+
+            def has_graph(self, name):
+                return name in self.graphs
+
+            def graph(self, name):
+                return FakeGraph(self.graphs[name])
+
+            def create_graph(self, name, **kwargs):
+                self.created.append(name)
+
+        tenant = create_tenant_config("Scale Corp")
+        other = create_tenant_config("Other Corp")
+        self.assertTrue(validate_tenant_isolation(tenant, other))
+        self.assertFalse(validate_tenant_isolation(tenant, tenant))
+
+        manager = OasisClusterManager.__new__(OasisClusterManager)
+        disjoint = {"smart": True, "disjoint": True, "smart_field": "tenantId"}
+        cases = [
+            ({"network_assets_smartgraph": disjoint}, True),
+            ({}, False),  # base deployment has not created the unified graph
+            ({"network_assets_smartgraph": {**disjoint, "smart_field": "region"}}, False),
+            ({"network_assets_smartgraph": {**disjoint, "smart": False}}, False),
+        ]
+        for graphs, expected in cases:
+            manager.database = FakeDatabase(graphs)
+            self.assertEqual(manager.verify_tenant_smartgraph_partition(tenant), expected, graphs)
+            self.assertEqual(manager.database.created, [], "scale-out must not create a graph")
 
 
 class TestDataGeneration(unittest.TestCase):
@@ -401,8 +446,8 @@ class TestIntegration(unittest.TestCase):
         # Each tenant should have different tenant IDs for data isolation
         self.assertNotEqual(tenant_a.tenant_id, tenant_b.tenant_id)
         
-        # SmartGraph names should be different per tenant
-        self.assertNotEqual(naming_a.smartgraph_name, naming_b.smartgraph_name)
+        # All tenants share the unified SmartGraph; each is a disjoint partition (FR3.1)
+        self.assertEqual(naming_a.smartgraph_name, naming_b.smartgraph_name)
         
         # All tenants share the same database and collections
         self.assertEqual(naming_a.database_name, naming_b.database_name)

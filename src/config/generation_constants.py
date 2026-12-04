@@ -105,6 +105,10 @@ class DatabaseConstants:
     
     # Graph names
     MAIN_GRAPH_NAME: str = "network_assets_graph"
+    # The single disjoint SmartGraph shared by all tenants (FR3.1). Each tenant
+    # is a disjoint partition of it, keyed by SMARTGRAPH_ATTRIBUTE.
+    UNIFIED_SMARTGRAPH_NAME: str = "network_assets_smartgraph"
+    SMARTGRAPH_ATTRIBUTE: str = "tenantId"
     SATELLITE_GRAPH_NAME: str = "satellite_device_taxonomy"
     
     # Index naming patterns
