@@ -67,7 +67,7 @@ except ImportError:
     )
 
 # Import our tenant configuration and centralized credentials
-from src.config.tenant_config import TenantConfig, TenantNamingConvention, SmartGraphDefinition
+from src.config.tenant_config import TenantConfig, TenantNamingConvention
 from src.data_generation.data_generation_config import DATABASE_CONFIG
 from src.config.centralized_credentials import CredentialsManager
 
@@ -208,51 +208,60 @@ class OasisClusterManager:
             logger.error(f"Unexpected error creating collections: {e}")
             return False
     
-    def create_tenant_smartgraph(self, tenant_config: TenantConfig) -> bool:
+    def verify_tenant_smartgraph_partition(self, tenant_config: TenantConfig) -> bool:
         """
-        Create a disjoint SmartGraph for a tenant.
-        
+        Confirm a tenant's data lands in the unified SmartGraph (FR3.1).
+
+        All tenants share one disjoint SmartGraph sharded on ``tenantId``; a
+        tenant is a partition of it, not a graph of its own, so adding a
+        tenant creates no graph. The unified graph is created once by the base
+        deployment (DatabaseDeployment.create_named_graphs); this only checks
+        that it exists and is sharded on the tenant attribute.
+
         Args:
             tenant_config: Tenant configuration
-            
+
         Returns:
-            bool: True if successful, False otherwise
+            bool: True if the unified SmartGraph exists and is sharded on the
+            tenant attribute, False otherwise
         """
         if not self.database:
             logger.error("No database connection")
             return False
-        
+
         naming = TenantNamingConvention(tenant_config.tenant_id)
-        smartgraph_def = SmartGraphDefinition(naming)
-        graph_config = smartgraph_def.get_smartgraph_config()
-        
-        graph_name = graph_config["graph_name"]
-        
+        graph_name = naming.smartgraph_name
+        expected_attribute = naming.smartgraph_attribute
+
         try:
-            # Check if graph already exists
-            if self.database.has_graph(graph_name):
-                logger.info(f"[INFO] SmartGraph '{graph_name}' already exists")
-                return True
-            
-            # Create the SmartGraph
-            graph = self.database.create_graph(
-                name=graph_name,
-                edge_definitions=graph_config["edge_definitions"],
-                smart=True,
-                smart_field=graph_config["options"]["smart_graph_attribute"]
-            )
-            
-            logger.info(f"[DONE] Created SmartGraph for tenant: {tenant_config.tenant_name}")
-            logger.info(f"   Graph name: {graph_name}")
-            logger.info(f"   SmartGraph attribute: {graph_config['options']['smart_graph_attribute']}")
-            
+            if not self.database.has_graph(graph_name):
+                logger.error(
+                    f"Unified SmartGraph '{graph_name}' not found; run the base "
+                    f"deployment before adding tenant {tenant_config.tenant_id}"
+                )
+                return False
+
+            properties = self.database.graph(graph_name).properties()
+            if not properties.get("smart") or properties.get("smart_field") != expected_attribute:
+                logger.error(
+                    f"Graph '{graph_name}' is not a SmartGraph sharded on "
+                    f"'{expected_attribute}' (smart={properties.get('smart')}, "
+                    f"smart_field={properties.get('smart_field')})"
+                )
+                return False
+            if not properties.get("disjoint"):
+                logger.warning(
+                    f"Graph '{graph_name}' is not disjoint; tenant partitions "
+                    f"are not isolated at the shard level. Disjointness is fixed "
+                    f"at creation: redeploy to recreate the graph as disjoint"
+                )
+
+            logger.info(f"[DONE] Tenant {tenant_config.tenant_id} partitioned in SmartGraph '{graph_name}'")
+            logger.info(f"   SmartGraph attribute: {expected_attribute}")
             return True
-            
-        except GraphCreateError as e:
-            logger.error(f"Failed to create SmartGraph: {e}")
-            return False
+
         except Exception as e:
-            logger.error(f"Unexpected error creating SmartGraph: {e}")
+            logger.error(f"Failed to verify SmartGraph '{graph_name}': {e}")
             return False
     
     def create_indexes(self, tenant_config: TenantConfig) -> bool:
