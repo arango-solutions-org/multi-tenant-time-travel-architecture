@@ -12,14 +12,14 @@ Compliance with PRD Requirements:
 - NFR2.1: Complete data isolation between tenants
 """
 
-import uuid
 import datetime
-import sys
-from typing import Dict, List, Optional, Any
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from src.ttl.ttl_constants import NEVER_EXPIRES
+from typing import Any, Dict, List, Optional
+
 from src.config.generation_constants import DatabaseConstants
+from src.ttl.ttl_constants import NEVER_EXPIRES
 
 
 class TenantStatus(Enum):
@@ -42,7 +42,7 @@ class TenantConfig:
     tenant_id: str
     tenant_name: str
     status: TenantStatus = TenantStatus.PROVISIONING
-    
+
     # Data generation parameters (FR2.1, FR2.2)
     num_devices: int = 20
     num_locations: int = 5
@@ -50,38 +50,38 @@ class TenantConfig:
     num_connections: int = 30
     num_has_software: int = 40
     num_config_changes: int = 5
-    
+
     # Scale-out demo parameters (FR2.7)
     scale_factor: int = 1  # Multiply base counts by this factor for large datasets
-    
+
     # Temporal data management (FR2.5, FR5.1, FR5.2) - Current vs Historical TTL strategy
     ttl_enabled: bool = True  # Enable TTL for historical documents only
     ttl_expire_after_seconds: int = None  # Will be set from TTLConstants in __post_init__
     preserve_current_configs: bool = True  # Never age out current configurations (expired = NEVER_EXPIRES)
     temporal_attribute_name: str = "expired"  # TTL applies to expired field
-    
+
     # Database and graph configuration (FR3.1, FR3.7)
     database_name: str = DatabaseConstants().DEFAULT_DATABASE_NAME  # Shared database for all tenants
     smartgraph_attribute: Optional[str] = None  # If None, auto-generated
-    
+
     # Metadata
     created_at: datetime.datetime = field(default_factory=datetime.datetime.now)
     updated_at: datetime.datetime = field(default_factory=datetime.datetime.now)
     description: str = ""
-    
+
     def __post_init__(self):
         """Initialize auto-generated fields and validate configuration."""
         # Set TTL expire seconds from constants if not provided
         if self.ttl_expire_after_seconds is None:
             try:
-                from src.ttl.ttl_constants import TTLConstants, NEVER_EXPIRES
+                from src.ttl.ttl_constants import NEVER_EXPIRES, TTLConstants
                 self.ttl_expire_after_seconds = TTLConstants.DEFAULT_TTL_EXPIRE_SECONDS
             except ImportError:
                 self.ttl_expire_after_seconds = TTLConstants.DEFAULT_TTL_EXPIRE_SECONDS  # Fallback to 30 days
-        
+
         if self.smartgraph_attribute is None:
             self.smartgraph_attribute = "tenantId"
-        
+
         # Apply scale factor to data generation parameters (FR2.7)
         if self.scale_factor > 1:
             self.num_devices *= self.scale_factor
@@ -98,15 +98,15 @@ class TenantNamingConvention:
     Ensures consistent naming across all collections, graphs, and files
     while maintaining complete data isolation (NFR2.1).
     """
-    
+
     def __init__(self, tenant_id: str):
         self.tenant_id = tenant_id
-    
+
     # Database and graph names (FR3.1, FR3.7)
     @property
     def database_name(self) -> str:
         return DatabaseConstants().DEFAULT_DATABASE_NAME  # Shared database for all tenants using disjoint smartgraphs
-    
+
     @property
     def smartgraph_name(self) -> str:
         # Every tenant lives in the same unified SmartGraph; the tenant is a
@@ -116,87 +116,87 @@ class TenantNamingConvention:
     @property
     def smartgraph_attribute(self) -> str:
         return DatabaseConstants().SMARTGRAPH_ATTRIBUTE
-    
+
     # camelCase collection names (shared across all tenants)
-    @property 
+    @property
     def device_collection(self) -> str:
         return "Device"
-    
+
     @property
     def device_in_collection(self) -> str:
         return "DeviceProxyIn"
-    
+
     @property
     def device_out_collection(self) -> str:
         return "DeviceProxyOut"
-    
+
     @property
     def location_collection(self) -> str:
         return "Location"
-    
+
     @property
     def software_collection(self) -> str:
         return "Software"
-    
+
     @property
     def software_in_collection(self) -> str:
         return "SoftwareProxyIn"
-    
+
     @property
     def software_out_collection(self) -> str:
         return "SoftwareProxyOut"
-    
+
     @property
     def alert_collection(self) -> str:
         return "Alert"
-    
+
     @property
     def class_collection(self) -> str:
         return "Class"
-    
+
     # Edge collection names (camelCase, singular)
     @property
     def has_connection_collection(self) -> str:
         return "hasConnection"
-    
+
     @property
     def has_location_collection(self) -> str:
         return "hasLocation"
-    
+
     @property
     def has_software_collection(self) -> str:
         return "hasSoftware"
-    
+
     @property
     def version_collection(self) -> str:
         return "version"
-    
+
     @property
     def has_alert_collection(self) -> str:
         return "hasAlert"
-    
+
     @property
     def type_collection(self) -> str:
         return "type"
-    
+
     @property
     def subclass_of_collection(self) -> str:
         return "subClassOf"
-    
+
     # File paths for data generation output (FR2.4)
     @property
     def data_directory(self) -> str:
         return f"data/tenant_{self.tenant_id}"
-    
+
     def get_json_file_path(self, collection_type: str) -> str:
         """Get file path for tenant-specific JSON data files."""
         return f"{self.data_directory}/{collection_type}.json"
-    
+
     # Vertex-centric index names (FR6.1)
     def get_vertex_centric_index_name(self, collection: str, index_type: str) -> str:
         """Generate vertex-centric index names for optimization."""
         return f"idx_{collection}_{index_type}_vertex_centric"
-    
+
     # TTL index names (FR5.1)
     def get_ttl_index_name(self, collection: str) -> str:
         """Generate TTL index names for temporal data management."""
@@ -209,9 +209,9 @@ class TemporalDataModel:
     
     Ensures all generated data includes proper temporal attributes (FR2.5, FR3.5).
     """
-    
+
     @staticmethod
-    def add_temporal_attributes(document: Dict[str, Any], 
+    def add_temporal_attributes(document: Dict[str, Any],
                               timestamp: Optional[datetime.datetime] = None,
                               expired: Optional[int] = None,
                               tenant_config: Optional['TenantConfig'] = None) -> Dict[str, Any]:
@@ -229,15 +229,15 @@ class TemporalDataModel:
         """
         if timestamp is None:
             timestamp = datetime.datetime.now()
-        
+
         if expired is None:
             expired = NEVER_EXPIRES  # Default to not expired for current observations
-        
+
         # Add temporal attributes (FR2.5) - observedAt removed, expired defaults to max value
         enhanced_doc = document.copy()
         enhanced_doc["created"] = timestamp.timestamp()
         enhanced_doc["expired"] = expired
-        
+
         # TTL field management: only historical documents get ttlExpireAt timestamp
         if expired != NEVER_EXPIRES:
             # Historical document - set TTL deletion timestamp
@@ -248,13 +248,13 @@ class TemporalDataModel:
             else:
                 enhanced_doc["ttlExpireAt"] = expired + TTLConstants.DEFAULT_TTL_EXPIRE_SECONDS
         # Current documents (expired = NEVER_EXPIRES) don't get ttlExpireAt field
-        
+
         # Add tenant key for disjoint smartgraph partitioning
         if tenant_config is not None:
             enhanced_doc["tenantId"] = tenant_config.tenant_id
-        
+
         return enhanced_doc
-    
+
     @staticmethod
     def add_vertex_centric_attributes(edge_document: Dict[str, Any],
                                     from_type: str,
@@ -275,9 +275,9 @@ class TemporalDataModel:
         enhanced_edge = edge_document.copy()
         enhanced_edge["_fromType"] = from_type
         enhanced_edge["_toType"] = to_type
-        
+
         return enhanced_edge
-    
+
     @staticmethod
     def add_proxy_attributes(document: Dict[str, Any], tenant_config: 'TenantConfig') -> Dict[str, Any]:
         """
@@ -286,11 +286,11 @@ class TemporalDataModel:
         DeviceProxyIn and DeviceProxyOut should not have temporal attributes.
         """
         enhanced_doc = document.copy()
-        
+
         # Add only tenant key for disjoint smartgraph partitioning
         if tenant_config is not None:
             enhanced_doc["tenantId"] = tenant_config.tenant_id
-        
+
         return enhanced_doc
 
 
@@ -300,10 +300,10 @@ class SmartGraphDefinition:
     
     Creates proper edge definitions and configurations for ArangoDB smartgraphs (FR3.1, FR3.5).
     """
-    
+
     def __init__(self, naming: TenantNamingConvention):
         self.naming = naming
-    
+
     def get_edge_definitions(self) -> List[Dict[str, Any]]:
         """
         Generate edge definitions for the tenant's smartgraph.
@@ -368,7 +368,7 @@ class SmartGraphDefinition:
                 ]
             }
         ]
-    
+
     def get_vertex_collections(self) -> List[str]:
         """Get all vertex collections for the tenant graph."""
         return [
@@ -382,7 +382,7 @@ class SmartGraphDefinition:
             self.naming.alert_collection,
             self.naming.class_collection
         ]
-    
+
     def get_smartgraph_config(self) -> Dict[str, Any]:
         """
         Generate complete smartgraph configuration for MCP service.
@@ -412,7 +412,7 @@ DEVICE_TAXONOMY_GRAPH = {
             "to_vertex_collections": ["device_models"]
         },
         {
-            "edge_collection": "device_hierarchy_edges", 
+            "edge_collection": "device_hierarchy_edges",
             "from_vertex_collections": ["device_models"],
             "to_vertex_collections": ["device_categories"]
         }
@@ -429,7 +429,7 @@ def generate_tenant_id() -> str:
     return str(uuid.uuid4()).replace("-", "")[:12]  # 12-character hex string
 
 
-def create_tenant_config(tenant_name: str, 
+def create_tenant_config(tenant_name: str,
                         scale_factor: int = 1,
                         **kwargs) -> TenantConfig:
     """
@@ -444,14 +444,14 @@ def create_tenant_config(tenant_name: str,
         Configured TenantConfig instance
     """
     tenant_id = generate_tenant_id()
-    
+
     config = TenantConfig(
         tenant_id=tenant_id,
         tenant_name=tenant_name,
         scale_factor=scale_factor,
         **kwargs
     )
-    
+
     return config
 
 
@@ -465,10 +465,10 @@ def validate_tenant_isolation(config1: TenantConfig, config2: TenantConfig) -> b
     """
     naming1 = TenantNamingConvention(config1.tenant_id)
     naming2 = TenantNamingConvention(config2.tenant_id)
-    
+
     # Database is shared - this is expected for disjoint smartgraphs
     assert naming1.database_name == naming2.database_name, "Tenants should share database"
-    
+
     # Tenants share one unified SmartGraph; isolation comes from distinct
     # tenantId values, each a disjoint partition of that graph (FR3.1)
     if config1.tenant_id == config2.tenant_id:
@@ -478,11 +478,11 @@ def validate_tenant_isolation(config1: TenantConfig, config2: TenantConfig) -> b
     # With standardized tenantId, smartgraph attributes are now the same for all tenants
     # Isolation is provided by the tenantId value, not by different attribute names
     assert naming1.smartgraph_attribute == naming2.smartgraph_attribute == "tenantId", "Should use standardized tenantId"
-    
+
     # Collections are shared - isolation is provided by smartgraph attribute
     assert naming1.device_collection == naming2.device_collection, "Collections should be shared"
     assert naming1.location_collection == naming2.location_collection, "Collections should be shared"
-    
+
     return True
 
 
@@ -491,44 +491,44 @@ if __name__ == "__main__":
     # Create test tenant configurations
     tenant_a = create_tenant_config("Company A", scale_factor=1)
     tenant_b = create_tenant_config("Company B", scale_factor=10)
-    
+
     print(f"Tenant A ID: {tenant_a.tenant_id}")
     print(f"Tenant B ID: {tenant_b.tenant_id}")
-    
+
     # Test naming conventions
     naming_a = TenantNamingConvention(tenant_a.tenant_id)
     naming_b = TenantNamingConvention(tenant_b.tenant_id)
-    
-    print(f"\nTenant A Collections:")
+
+    print("\nTenant A Collections:")
     print(f"  Database: {naming_a.database_name}")
     print(f"  SmartGraph: {naming_a.smartgraph_name}")
     print(f"  Devices: {naming_a.device_collection}")
-    
-    print(f"\nTenant B Collections:")
+
+    print("\nTenant B Collections:")
     print(f"  Database: {naming_b.database_name}")
     print(f"  SmartGraph: {naming_b.smartgraph_name}")
     print(f"  Devices: {naming_b.device_collection}")
-    
+
     # Validate isolation
     isolation_valid = validate_tenant_isolation(tenant_a, tenant_b)
     print(f"\nTenant isolation valid: {isolation_valid}")
-    
+
     # Test smartgraph configuration
     graph_def_a = SmartGraphDefinition(naming_a)
     config_a = graph_def_a.get_smartgraph_config()
-    print(f"\nSmartGraph config for Tenant A:")
+    print("\nSmartGraph config for Tenant A:")
     print(f"  Graph name: {config_a['graph_name']}")
     print(f"  Edge definitions: {len(config_a['edge_definitions'])}")
-    
+
     # Test temporal data model
     sample_device = {"_key": "device1", "name": "Router 1", "type": "router"}
     temporal_device = TemporalDataModel.add_temporal_attributes(sample_device)
-    print(f"\nTemporal device sample:")
+    print("\nTemporal device sample:")
     print(f"  Keys: {list(temporal_device.keys())}")
-    
+
     sample_edge = {"_key": "conn1", "_from": "devices/dev1", "_to": "devices/dev2"}
     vertex_centric_edge = TemporalDataModel.add_vertex_centric_attributes(
         sample_edge, "device", "device"
     )
-    print(f"\nVertex-centric edge sample:")
+    print("\nVertex-centric edge sample:")
     print(f"  Keys: {list(vertex_centric_edge.keys())}")

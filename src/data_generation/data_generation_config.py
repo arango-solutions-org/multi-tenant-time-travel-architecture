@@ -5,10 +5,11 @@ Centralized configuration for multi-tenant network asset generation.
 Eliminates hard-coded values and provides consistent defaults.
 """
 
-from typing import Dict, List, Any
 from dataclasses import dataclass
 from enum import Enum
-from src.config.generation_constants import GENERATION_CONSTANTS, NETWORK_CONSTANTS, LOCATION_CONSTANTS, OS_CONSTANTS
+from typing import Any, Dict, List
+
+from src.config.generation_constants import GENERATION_CONSTANTS, OS_CONSTANTS
 
 
 class DeviceType(Enum):
@@ -39,24 +40,24 @@ class NetworkConfig:
     """Network configuration constants."""
     # Default firewall rules
     DEFAULT_FIREWALL_RULES: List[str] = None
-    
+
     # Port ranges
     DYNAMIC_PORT_MIN: int = GENERATION_CONSTANTS.DYNAMIC_PORT_MIN
     DYNAMIC_PORT_MAX: int = GENERATION_CONSTANTS.DYNAMIC_PORT_MAX
     SOFTWARE_PORT_MIN: int = GENERATION_CONSTANTS.SOFTWARE_PORT_MIN
     SOFTWARE_PORT_MAX: int = GENERATION_CONSTANTS.SOFTWARE_PORT_MAX
-    
+
     # Network parameters
     IP_SUBNET_BASE: str = GENERATION_CONSTANTS.IP_SUBNET_BASE
     IP_RANGE_MIN: int = GENERATION_CONSTANTS.IP_RANGE_MIN
     IP_RANGE_MAX: int = GENERATION_CONSTANTS.IP_RANGE_MAX
-    
+
     # Connection parameters
     BANDWIDTH_MIN: int = GENERATION_CONSTANTS.BANDWIDTH_MIN
     BANDWIDTH_MAX: int = GENERATION_CONSTANTS.BANDWIDTH_MAX
     LATENCY_MIN: int = 1
     LATENCY_MAX: int = 10
-    
+
     def __post_init__(self):
         if self.DEFAULT_FIREWALL_RULES is None:
             self.DEFAULT_FIREWALL_RULES = GENERATION_CONSTANTS.DEFAULT_FIREWALL_RULES
@@ -68,11 +69,11 @@ class DataGenerationLimits:
     # Model number ranges
     MODEL_NUMBER_MIN: int = GENERATION_CONSTANTS.MODEL_NUMBER_MIN
     MODEL_NUMBER_MAX: int = GENERATION_CONSTANTS.MODEL_NUMBER_MAX
-    
+
     # Hostname number ranges
     HOSTNAME_NUMBER_MIN: int = GENERATION_CONSTANTS.HOSTNAME_NUMBER_MIN
     HOSTNAME_NUMBER_MAX: int = GENERATION_CONSTANTS.HOSTNAME_NUMBER_MAX
-    
+
     # Maximum retry attempts for unique generation
     MAX_GENERATION_RETRIES: int = GENERATION_CONSTANTS.MAX_GENERATION_RETRIES
 
@@ -81,29 +82,29 @@ class DataGenerationLimits:
 DEVICE_OS_VERSIONS: Dict[DeviceType, List[str]] = {
     DeviceType.SERVER: OS_CONSTANTS.DEVICE_OPERATING_SYSTEMS,
     DeviceType.ROUTER: [
-        "IOS XE 17.6.4a", 
+        "IOS XE 17.6.4a",
         "JUNOS 21.2R3-S1",
         "IOS XE 17.9.3a",
         "JUNOS 22.1R1",
         "pfSense 2.6.0"
     ],
     DeviceType.LAPTOP: [
-        "Windows 10 Pro 21H2", 
-        "macOS Monterey 12.4", 
+        "Windows 10 Pro 21H2",
+        "macOS Monterey 12.4",
         "Ubuntu 22.04 LTS",
         "Windows 11 Pro 22H2",
         "macOS Ventura 13.2",
         "Fedora 37 Workstation"
     ],
     DeviceType.IOT: [
-        "Embedded Linux 4.14.247", 
+        "Embedded Linux 4.14.247",
         "FreeRTOS 10.4.6",
         "Embedded Linux 5.4.188",
         "FreeRTOS 10.5.1",
         "Zephyr 3.2.0"
     ],
     DeviceType.FIREWALL: [
-        "FortiOS 7.0.9", 
+        "FortiOS 7.0.9",
         "pfSense 2.5.2",
         "FortiOS 7.2.4",
         "pfSense 2.6.0",
@@ -114,8 +115,8 @@ DEVICE_OS_VERSIONS: Dict[DeviceType, List[str]] = {
 # Software configurations
 SOFTWARE_VERSIONS: Dict[SoftwareType, List[str]] = {
     SoftwareType.APPLICATION: [
-        "Apache HTTP Server 2.4.53", 
-        "Nginx 1.22.0", 
+        "Apache HTTP Server 2.4.53",
+        "Nginx 1.22.0",
         "Python 3.10.6",
         "Apache HTTP Server 2.4.57",
         "Nginx 1.24.0",
@@ -123,8 +124,8 @@ SOFTWARE_VERSIONS: Dict[SoftwareType, List[str]] = {
         "Node.js 18.16.0"
     ],
     SoftwareType.DATABASE: [
-        "MySQL 8.0.30", 
-        "PostgreSQL 14.5", 
+        "MySQL 8.0.30",
+        "PostgreSQL 14.5",
         "MongoDB 6.0.2",
         "MySQL 8.0.33",
         "PostgreSQL 15.3",
@@ -132,8 +133,8 @@ SOFTWARE_VERSIONS: Dict[SoftwareType, List[str]] = {
         "Redis 7.0.11"
     ],
     SoftwareType.SERVICE: [
-        "OpenSSH 8.9p1", 
-        "Docker 20.10.17", 
+        "OpenSSH 8.9p1",
+        "Docker 20.10.17",
         "Kubernetes 1.25.2",
         "OpenSSH 9.3p1",
         "Docker 24.0.2",

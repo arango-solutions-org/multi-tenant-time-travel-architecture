@@ -7,14 +7,14 @@ secure credential management for the multi-tenant demo.
 
 import json
 import re
-from pathlib import Path
 from dataclasses import dataclass
-from typing import Dict, Optional, Any
 from enum import Enum
-
+from pathlib import Path
+from typing import Dict
 
 # Import centralized credentials to avoid duplication
-from src.config.centralized_credentials import DatabaseCredentials, CredentialsManager
+# DatabaseCredentials is re-exported: callers import it from this module.
+from src.config.centralized_credentials import CredentialsManager, DatabaseCredentials  # noqa: F401
 
 
 class NamingConvention(Enum):
@@ -25,7 +25,7 @@ class NamingConvention(Enum):
 
 class NamingConverter:
     """Utility class for converting between naming conventions."""
-    
+
     @staticmethod
     def camel_to_snake(name: str) -> str:
         """Convert camelCase to snake_case."""
@@ -50,11 +50,11 @@ class NamingConverter:
             return "software_proxy_in"
         elif name == "SoftwareProxyOut":
             return "software_proxy_out"
-        
+
         # General conversion: insert underscore before uppercase letters
         s1 = re.sub('(.)([A-Z][a-z]+)', r'\1_\2', name)
         return re.sub('([a-z0-9])([A-Z])', r'\1_\2', s1).lower()
-    
+
     @staticmethod
     def snake_to_camel(name: str, pascal_case: bool = False) -> str:
         """Convert snake_case to camelCase or PascalCase."""
@@ -75,46 +75,46 @@ class NamingConverter:
             return "SoftwareProxyIn"
         elif name == "software_proxy_out":
             return "SoftwareProxyOut"
-        
+
         # General conversion
         components = name.split('_')
         if pascal_case:
             return ''.join(word.capitalize() for word in components)
         else:
             return components[0] + ''.join(word.capitalize() for word in components[1:])
-    
+
     @staticmethod
-    def convert_name(name: str, from_convention: NamingConvention, 
+    def convert_name(name: str, from_convention: NamingConvention,
                     to_convention: NamingConvention, is_vertex: bool = False) -> str:
         """Convert name between conventions."""
         if from_convention == to_convention:
             return name
-        
+
         if from_convention == NamingConvention.CAMEL_CASE and to_convention == NamingConvention.SNAKE_CASE:
             return NamingConverter.camel_to_snake(name)
         elif from_convention == NamingConvention.SNAKE_CASE and to_convention == NamingConvention.CAMEL_CASE:
             # Vertex collections use PascalCase, edge collections use camelCase
             return NamingConverter.snake_to_camel(name, pascal_case=is_vertex)
-        
+
         return name
 
 
 @dataclass
 class ApplicationPaths:
     """Centralized path management."""
-    
+
     project_root: Path
     data_directory: Path
     docs_directory: Path
     logs_directory: Path
     reports_directory: Path
-    
+
     def __post_init__(self):
         """Ensure all directories exist."""
-        for directory in [self.data_directory, self.docs_directory, 
+        for directory in [self.data_directory, self.docs_directory,
                          self.logs_directory, self.reports_directory]:
             directory.mkdir(parents=True, exist_ok=True)
-    
+
     @classmethod
     def initialize_default(cls) -> 'ApplicationPaths':
         """Initialize with default project structure."""
@@ -127,35 +127,35 @@ class ApplicationPaths:
             logs_directory=project_root / 'logs',
             reports_directory=project_root / 'reports'
         )
-    
+
     def get_tenant_data_path(self, tenant_id: str) -> Path:
         """Get data path for specific tenant."""
         return self.data_directory / f"tenant_{tenant_id}"
-    
+
     def get_report_path(self, report_name: str) -> Path:
         """Get path for specific report."""
         return self.reports_directory / report_name
 
 
-@dataclass  
+@dataclass
 class CollectionConfiguration:
     """Collection configuration supporting multiple naming conventions."""
-    
+
     # Vertex collections (PascalCase/snake_case, singular)
     vertex_collections: Dict[str, str]
-    # Edge collections (camelCase/snake_case, singular)  
+    # Edge collections (camelCase/snake_case, singular)
     edge_collections: Dict[str, str]
     # File name mappings
     file_mappings: Dict[str, str]
     # Naming convention used
     naming_convention: NamingConvention
-    
+
     @classmethod
     def get_camel_case_config(cls) -> 'CollectionConfiguration':
         """Get camelCase naming convention configuration."""
         vertex_collections = {
             "devices": "Device",
-            "device_ins": "DeviceProxyIn", 
+            "device_ins": "DeviceProxyIn",
             "device_outs": "DeviceProxyOut",
             "locations": "Location",
             "software": "Software",
@@ -164,10 +164,10 @@ class CollectionConfiguration:
             "alerts": "Alert",
             "classes": "Class"
         }
-        
+
         edge_collections = {
             "connections": "hasConnection",
-            "has_locations": "hasLocation", 
+            "has_locations": "hasLocation",
             "has_software": "hasSoftware",
             "has_device_software": "hasDeviceSoftware",
             "versions": "hasVersion",
@@ -175,10 +175,10 @@ class CollectionConfiguration:
             "types": "type",
             "subclass_of": "subClassOf"
         }
-        
+
         file_mappings = {
             "Device": "Device.json",
-            "DeviceProxyIn": "DeviceProxyIn.json", 
+            "DeviceProxyIn": "DeviceProxyIn.json",
             "DeviceProxyOut": "DeviceProxyOut.json",
             "Location": "Location.json",
             "Software": "Software.json",
@@ -196,20 +196,20 @@ class CollectionConfiguration:
             "subClassOf": "subClassOf.json",
             "smartgraph_config": "smartgraph_config.json"
         }
-        
+
         return cls(
             vertex_collections=vertex_collections,
             edge_collections=edge_collections,
             file_mappings=file_mappings,
             naming_convention=NamingConvention.CAMEL_CASE
         )
-    
+
     @classmethod
     def get_snake_case_config(cls) -> 'CollectionConfiguration':
         """Get snake_case naming convention configuration."""
         vertex_collections = {
             "devices": "device",
-            "device_ins": "device_proxy_in", 
+            "device_ins": "device_proxy_in",
             "device_outs": "device_proxy_out",
             "locations": "location",
             "software": "software",
@@ -218,10 +218,10 @@ class CollectionConfiguration:
             "alerts": "alert",
             "classes": "class"
         }
-        
+
         edge_collections = {
             "connections": "has_connection",
-            "has_locations": "has_location", 
+            "has_locations": "has_location",
             "has_software": "has_software",
             "has_device_software": "has_device_software",
             "versions": "has_version",
@@ -229,10 +229,10 @@ class CollectionConfiguration:
             "types": "type",
             "subclass_of": "sub_class_of"
         }
-        
+
         file_mappings = {
             "device": "device.json",
-            "device_proxy_in": "device_proxy_in.json", 
+            "device_proxy_in": "device_proxy_in.json",
             "device_proxy_out": "device_proxy_out.json",
             "location": "location.json",
             "software": "software.json",
@@ -250,14 +250,14 @@ class CollectionConfiguration:
             "sub_class_of": "sub_class_of.json",
             "smartgraph_config": "smartgraph_config.json"
         }
-        
+
         return cls(
             vertex_collections=vertex_collections,
             edge_collections=edge_collections,
             file_mappings=file_mappings,
             naming_convention=NamingConvention.SNAKE_CASE
         )
-    
+
     @classmethod
     def get_config(cls, naming_convention: NamingConvention) -> 'CollectionConfiguration':
         """Get configuration for specified naming convention."""
@@ -267,7 +267,7 @@ class CollectionConfiguration:
             return cls.get_snake_case_config()
         else:
             raise ValueError(f"Unsupported naming convention: {naming_convention}")
-    
+
     # Backward compatibility
     @classmethod
     def get_owlrdf_config(cls) -> 'CollectionConfiguration':
@@ -278,19 +278,19 @@ class CollectionConfiguration:
 @dataclass
 class GenerationLimits:
     """Data generation limits and constraints."""
-    
+
     max_generation_retries: int = 1000  # Keep higher for config management
     max_tenant_count: int = 100
     max_documents_per_collection: int = 10000
     max_config_changes: int = 10
     connection_timeout_seconds: int = 30
     bulk_insert_batch_size: int = 1000
-    
+
     @classmethod
     def get_default_limits(cls) -> 'GenerationLimits':
         """Get default generation limits."""
         return cls()
-    
+
     @classmethod
     def get_development_limits(cls) -> 'GenerationLimits':
         """Get limits suitable for development/testing."""
@@ -305,19 +305,19 @@ class GenerationLimits:
 
 class ConfigurationManager:
     """Centralized configuration management."""
-    
+
     def __init__(self, environment: str = "production", naming_convention: NamingConvention = NamingConvention.CAMEL_CASE):
         self.environment = environment
         self.naming_convention = naming_convention
         self.credentials = CredentialsManager.get_database_credentials(environment)
         self.paths = ApplicationPaths.initialize_default()
         self.collections = CollectionConfiguration.get_config(naming_convention)
-        
+
         if environment == "development":
             self.limits = GenerationLimits.get_development_limits()
         else:
             self.limits = GenerationLimits.get_default_limits()
-    
+
     def get_database_connection_params(self) -> Dict[str, str]:
         """Get database connection parameters."""
         return {
@@ -326,36 +326,36 @@ class ConfigurationManager:
             "password": self.credentials.password,
             "database_name": self.credentials.database_name
         }
-    
+
     def get_collection_name(self, logical_name: str) -> str:
         """Get collection name using configured naming convention."""
         vertex_name = self.collections.vertex_collections.get(logical_name)
         if vertex_name:
             return vertex_name
-        
+
         edge_name = self.collections.edge_collections.get(logical_name)
         if edge_name:
             return edge_name
-        
+
         raise ValueError(f"Unknown logical collection name: {logical_name}")
-    
+
     def get_file_name(self, collection_name: str) -> str:
         """Get file name for collection."""
         return self.collections.file_mappings.get(collection_name, f"{collection_name}.json")
-    
+
     def get_all_vertex_collections(self) -> Dict[str, str]:
         """Get all vertex collections."""
         return self.collections.vertex_collections
-    
+
     def get_all_edge_collections(self) -> Dict[str, str]:
         """Get all edge collections."""
         return self.collections.edge_collections
-    
+
     def save_configuration(self, file_path: Path = None) -> None:
         """Save current configuration to file."""
         if not file_path:
             file_path = self.paths.project_root / "current_config.json"
-        
+
         config_data = {
             "environment": self.environment,
             "database": {
@@ -373,26 +373,26 @@ class ConfigurationManager:
                 "max_documents_per_collection": self.limits.max_documents_per_collection
             }
         }
-        
+
         with open(file_path, 'w') as f:
             json.dump(config_data, f, indent=2)
-    
+
     def validate_configuration(self) -> Dict[str, bool]:
         """Validate current configuration."""
         validation_results = {
-            "credentials_valid": bool(self.credentials.endpoint and 
-                                    self.credentials.username and 
+            "credentials_valid": bool(self.credentials.endpoint and
+                                    self.credentials.username and
                                     self.credentials.password),
             "paths_exist": all(path.exists() for path in [
                 self.paths.data_directory,
                 self.paths.docs_directory
             ]),
-            "collections_configured": bool(self.collections.vertex_collections and 
+            "collections_configured": bool(self.collections.vertex_collections and
                                          self.collections.edge_collections),
-            "limits_reasonable": (self.limits.max_tenant_count > 0 and 
+            "limits_reasonable": (self.limits.max_tenant_count > 0 and
                                 self.limits.max_documents_per_collection > 0)
         }
-        
+
         return validation_results
 
 
@@ -412,10 +412,10 @@ def get_config(environment: str = "production", naming_convention: NamingConvent
 def initialize_logging(log_level: str = "INFO") -> None:
     """Initialize centralized logging."""
     import logging
-    
+
     config = get_config()
     log_file = config.paths.logs_directory / "demo.log"
-    
+
     logging.basicConfig(
         level=getattr(logging, log_level.upper()),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -429,28 +429,28 @@ def initialize_logging(log_level: str = "INFO") -> None:
 if __name__ == "__main__":
     # Configuration validation demo
     config = get_config()
-    
+
     print("[CONFIG] Configuration Management Validation")
     print("=" * 50)
-    
+
     validation = config.validate_configuration()
     for check, result in validation.items():
         status = "[DONE]" if result else "[ERROR]"
         print(f"   {check}: {status}")
-    
-    print(f"\n Paths:")
+
+    print("\n Paths:")
     print(f"   Project root: {config.paths.project_root}")
     print(f"   Data directory: {config.paths.data_directory}")
     print(f"   Reports directory: {config.paths.reports_directory}")
-    
-    print(f"\n[COLLECTIONS]:")
+
+    print("\n[COLLECTIONS]:")
     print(f"   Vertex collections: {len(config.collections.vertex_collections)}")
     print(f"   Edge collections: {len(config.collections.edge_collections)}")
-    
-    print(f"\n[LIMITS]:")
+
+    print("\n[LIMITS]:")
     print(f"   Max tenants: {config.limits.max_tenant_count}")
     print(f"   Max documents: {config.limits.max_documents_per_collection}")
-    
+
     # Save configuration
     config.save_configuration()
-    print(f"\n[SAVED] Configuration saved to: current_config.json")
+    print("\n[SAVED] Configuration saved to: current_config.json")

@@ -9,8 +9,8 @@ Author: Scalable Multi-Tenant Temporal Graph Reference Implementation
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Any, Optional
 from enum import Enum
+from typing import Any, Dict, Optional
 
 
 class TaxonomyScope(Enum):
@@ -29,7 +29,7 @@ class ClassDefinition:
     category: str
     parent_class: Optional[str] = None
     properties: Optional[Dict[str, Any]] = None
-    
+
     def __post_init__(self):
         """Initialize default properties."""
         if self.properties is None:
@@ -38,7 +38,7 @@ class ClassDefinition:
 
 class DeviceTaxonomy:
     """Device classification hierarchy."""
-    
+
     # Universal root (shared across device and software trees)
     UNIVERSAL_ROOT = {
         "asset": ClassDefinition(
@@ -70,7 +70,7 @@ class DeviceTaxonomy:
     ROOT_CLASSES = {
         "network_device": ClassDefinition(
             key="network_device",
-            name="NetworkDevice", 
+            name="NetworkDevice",
             description="Base class for all network devices",
             category="Infrastructure",
             parent_class="device",
@@ -83,7 +83,7 @@ class DeviceTaxonomy:
         "compute_device": ClassDefinition(
             key="compute_device",
             name="ComputeDevice",
-            description="Base class for computing devices", 
+            description="Base class for computing devices",
             category="Infrastructure",
             parent_class="device",
             properties={
@@ -93,7 +93,7 @@ class DeviceTaxonomy:
             }
         ),
         "security_device": ClassDefinition(
-            key="security_device", 
+            key="security_device",
             name="SecurityDevice",
             description="Base class for security devices",
             category="Security",
@@ -105,14 +105,14 @@ class DeviceTaxonomy:
             }
         )
     }
-    
+
     # Network device hierarchy
     NETWORK_CLASSES = {
         "router": ClassDefinition(
             key="router",
             name="Router",
             description="Network routing device",
-            category="NetworkDevice", 
+            category="NetworkDevice",
             parent_class="network_device",
             properties={
                 "hasRoutingTable": True,
@@ -122,7 +122,7 @@ class DeviceTaxonomy:
         ),
         "edge_router": ClassDefinition(
             key="edge_router",
-            name="EdgeRouter", 
+            name="EdgeRouter",
             description="Edge/border routing device",
             category="NetworkDevice",
             parent_class="router",
@@ -135,7 +135,7 @@ class DeviceTaxonomy:
         "core_router": ClassDefinition(
             key="core_router",
             name="CoreRouter",
-            description="Core network routing device", 
+            description="Core network routing device",
             category="NetworkDevice",
             parent_class="router",
             properties={
@@ -148,7 +148,7 @@ class DeviceTaxonomy:
             key="wireless_router",
             name="WirelessRouter",
             description="Wireless routing device",
-            category="NetworkDevice", 
+            category="NetworkDevice",
             parent_class="router",
             properties={
                 "hasWiFiInterface": True,
@@ -161,7 +161,7 @@ class DeviceTaxonomy:
             name="Switch",
             description="Network switching device",
             category="NetworkDevice",
-            parent_class="network_device", 
+            parent_class="network_device",
             properties={
                 "hasSwitchingTable": True,
                 "supportsVLAN": True,
@@ -169,7 +169,7 @@ class DeviceTaxonomy:
             }
         ),
         "l2_switch": ClassDefinition(
-            key="l2_switch", 
+            key="l2_switch",
             name="L2Switch",
             description="Layer 2 switching device",
             category="NetworkDevice",
@@ -182,7 +182,7 @@ class DeviceTaxonomy:
         ),
         "l3_switch": ClassDefinition(
             key="l3_switch",
-            name="L3Switch", 
+            name="L3Switch",
             description="Layer 3 switching device",
             category="NetworkDevice",
             parent_class="switch",
@@ -206,7 +206,7 @@ class DeviceTaxonomy:
         ),
         "indoor_ap": ClassDefinition(
             key="indoor_ap",
-            name="IndoorAP", 
+            name="IndoorAP",
             description="Indoor wireless access point",
             category="NetworkDevice",
             parent_class="access_point",
@@ -219,7 +219,7 @@ class DeviceTaxonomy:
         "outdoor_ap": ClassDefinition(
             key="outdoor_ap",
             name="OutdoorAP",
-            description="Outdoor wireless access point", 
+            description="Outdoor wireless access point",
             category="NetworkDevice",
             parent_class="access_point",
             properties={
@@ -229,7 +229,7 @@ class DeviceTaxonomy:
             }
         )
     }
-    
+
     # Security device hierarchy
     SECURITY_CLASSES = {
         "firewall": ClassDefinition(
@@ -246,7 +246,7 @@ class DeviceTaxonomy:
         ),
         "next_gen_firewall": ClassDefinition(
             key="next_gen_firewall",
-            name="NextGenFirewall", 
+            name="NextGenFirewall",
             description="Next-generation firewall",
             category="SecurityDevice",
             parent_class="firewall",
@@ -269,21 +269,21 @@ class DeviceTaxonomy:
             }
         )
     }
-    
+
     @classmethod
     def get_all_classes(cls) -> Dict[str, ClassDefinition]:
         """Get all device taxonomy classes (including universal root)."""
         all_classes = {}
         all_classes.update(cls.UNIVERSAL_ROOT)
         all_classes.update(cls.ROOT_CLASSES)
-        all_classes.update(cls.NETWORK_CLASSES) 
+        all_classes.update(cls.NETWORK_CLASSES)
         all_classes.update(cls.SECURITY_CLASSES)
         return all_classes
 
 
 class SoftwareTaxonomy:
     """Software classification hierarchy."""
-    
+
     # Root categories
     ROOT_CLASSES = {
         "software": ClassDefinition(
@@ -311,10 +311,10 @@ class SoftwareTaxonomy:
             }
         ),
         "application_software": ClassDefinition(
-            key="application_software", 
+            key="application_software",
             name="ApplicationSoftware",
             description="Base class for application software",
-            category="Software", 
+            category="Software",
             parent_class="software",
             properties={
                 "providesUserInterface": True,
@@ -323,12 +323,12 @@ class SoftwareTaxonomy:
             }
         )
     }
-    
+
     # Database hierarchy
     DATABASE_CLASSES = {
         "database": ClassDefinition(
             key="database",
-            name="Database", 
+            name="Database",
             description="Database management system",
             category="SystemSoftware",
             parent_class="system_software",
@@ -354,7 +354,7 @@ class SoftwareTaxonomy:
             key="postgresql",
             name="PostgreSQL",
             description="PostgreSQL relational database",
-            category="SystemSoftware", 
+            category="SystemSoftware",
             parent_class="relational_db",
             properties={
                 "openSource": True,
@@ -363,7 +363,7 @@ class SoftwareTaxonomy:
             }
         ),
         "mysql": ClassDefinition(
-            key="mysql", 
+            key="mysql",
             name="MySQL",
             description="MySQL relational database",
             category="SystemSoftware",
@@ -377,7 +377,7 @@ class SoftwareTaxonomy:
         "nosql_db": ClassDefinition(
             key="nosql_db",
             name="NoSQLDB",
-            description="NoSQL database system", 
+            description="NoSQL database system",
             category="SystemSoftware",
             parent_class="database",
             properties={
@@ -400,7 +400,7 @@ class SoftwareTaxonomy:
         ),
         "mongodb": ClassDefinition(
             key="mongodb",
-            name="MongoDB", 
+            name="MongoDB",
             description="MongoDB document database",
             category="SystemSoftware",
             parent_class="document_db",
@@ -415,7 +415,7 @@ class SoftwareTaxonomy:
             name="GraphDB",
             description="Graph database system",
             category="SystemSoftware",
-            parent_class="nosql_db", 
+            parent_class="nosql_db",
             properties={
                 "storesGraphs": True,
                 "supportsTraversal": True,
@@ -423,7 +423,7 @@ class SoftwareTaxonomy:
             }
         )
     }
-    
+
     # Web server hierarchy
     WEBSERVER_CLASSES = {
         "web_server": ClassDefinition(
@@ -441,7 +441,7 @@ class SoftwareTaxonomy:
         "apache": ClassDefinition(
             key="apache",
             name="Apache",
-            description="Apache HTTP Server", 
+            description="Apache HTTP Server",
             category="SystemSoftware",
             parent_class="web_server",
             properties={
@@ -451,7 +451,7 @@ class SoftwareTaxonomy:
             }
         ),
         "nginx": ClassDefinition(
-            key="nginx", 
+            key="nginx",
             name="Nginx",
             description="Nginx web server",
             category="SystemSoftware",
@@ -463,14 +463,14 @@ class SoftwareTaxonomy:
             }
         )
     }
-    
-    # Operating system hierarchy  
+
+    # Operating system hierarchy
     OS_CLASSES = {
         "operating_system": ClassDefinition(
             key="operating_system",
             name="OperatingSystem",
             description="Operating system software",
-            category="SystemSoftware", 
+            category="SystemSoftware",
             parent_class="system_software",
             properties={
                 "managesHardware": True,
@@ -491,7 +491,7 @@ class SoftwareTaxonomy:
             }
         ),
         "ubuntu": ClassDefinition(
-            key="ubuntu", 
+            key="ubuntu",
             name="Ubuntu",
             description="Ubuntu Linux distribution",
             category="SystemSoftware",
@@ -507,7 +507,7 @@ class SoftwareTaxonomy:
             name="Windows",
             description="Microsoft Windows operating system",
             category="SystemSoftware",
-            parent_class="operating_system", 
+            parent_class="operating_system",
             properties={
                 "proprietary": True,
                 "guiOriented": True,
@@ -515,14 +515,14 @@ class SoftwareTaxonomy:
             }
         )
     }
-    
+
     @classmethod
     def get_all_classes(cls) -> Dict[str, ClassDefinition]:
         """Get all software taxonomy classes."""
         all_classes = {}
         all_classes.update(cls.ROOT_CLASSES)
         all_classes.update(cls.DATABASE_CLASSES)
-        all_classes.update(cls.WEBSERVER_CLASSES) 
+        all_classes.update(cls.WEBSERVER_CLASSES)
         all_classes.update(cls.OS_CLASSES)
         return all_classes
 
@@ -530,20 +530,20 @@ class SoftwareTaxonomy:
 @dataclass
 class TaxonomyConstants:
     """Constants for taxonomy system configuration."""
-    
+
     # Taxonomy deployment configuration
     DEFAULT_SCOPE: TaxonomyScope = TaxonomyScope.SHARED
     SHARED_TENANT_ID: str = "shared_taxonomy"
-    
+
     # Class generation limits
     MAX_CLASSES_PER_TENANT: int = 1000
     MAX_HIERARCHY_DEPTH: int = 10
-    
+
     # Classification confidence levels
     HIGH_CONFIDENCE: float = 1.0
     MEDIUM_CONFIDENCE: float = 0.8
     LOW_CONFIDENCE: float = 0.6
-    
+
     # Temporal settings for taxonomy
     TAXONOMY_NEVER_EXPIRES: bool = True  # Taxonomy classes are persistent
     ALLOW_TAXONOMY_EVOLUTION: bool = True  # Classes can be updated over time
@@ -560,20 +560,20 @@ if __name__ == "__main__":
     print("=== DEVICE TAXONOMY TEST ===")
     device_classes = DEVICE_TAXONOMY.get_all_classes()
     print(f"Total device classes: {len(device_classes)}")
-    
+
     for key, class_def in device_classes.items():
         parent = f" (extends {class_def.parent_class})" if class_def.parent_class else " (root)"
         print(f"  {class_def.name}{parent}")
-    
+
     print("\n=== SOFTWARE TAXONOMY TEST ===")
     software_classes = SOFTWARE_TAXONOMY.get_all_classes()
     print(f"Total software classes: {len(software_classes)}")
-    
+
     for key, class_def in software_classes.items():
         parent = f" (extends {class_def.parent_class})" if class_def.parent_class else " (root)"
         print(f"  {class_def.name}{parent}")
-    
-    print(f"\n=== TAXONOMY STATISTICS ===")
+
+    print("\n=== TAXONOMY STATISTICS ===")
     print(f"Device classes: {len(device_classes)}")
     print(f"Software classes: {len(software_classes)}")
     print(f"Total classes: {len(device_classes) + len(software_classes)}")

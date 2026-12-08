@@ -8,15 +8,15 @@ AlertGenerator and AlertSimulator modules.
 Author: Scalable Multi-Tenant Temporal Graph Reference Implementation
 """
 
-from typing import Dict, Any, List
 from dataclasses import dataclass
+
 from src.config.generation_constants import AlertConstants
 
 
 @dataclass
 class AlertNamingConfig:
     """Configuration for alert naming behavior."""
-    
+
     # Use centralized constants for consistency
     def __init__(self):
         self.alert_constants = AlertConstants()
@@ -33,11 +33,11 @@ class AlertNamingUtility:
     Eliminates code duplication between AlertGenerator and AlertSimulator modules
     while providing consistent, visualization-friendly alert names.
     """
-    
+
     def __init__(self, config: AlertNamingConfig = None):
         """Initialize with optional custom configuration."""
         self.config = config or AlertNamingConfig()
-    
+
     def extract_meaningful_name(self, source_name: str, source_type: str) -> str:
         """
         Extract meaningful identifier from device/software proxy names.
@@ -51,14 +51,14 @@ class AlertNamingUtility:
         """
         if not source_name or source_name.lower() in ['unknown', 'unknown device', 'unknown software']:
             return self.config.DEVICE_FALLBACK if source_type == "device" else self.config.SOFTWARE_FALLBACK
-        
+
         # Split name into parts and filter out keywords
         name_parts = source_name.split()
         meaningful_parts = [
-            part for part in name_parts 
+            part for part in name_parts
             if part.lower() not in self.config.FILTERED_KEYWORDS
         ]
-        
+
         if meaningful_parts:
             # Prefer model numbers (numeric) or last meaningful part
             for part in reversed(meaningful_parts):
@@ -69,7 +69,7 @@ class AlertNamingUtility:
         else:
             # All parts were filtered out, use fallback
             return self.config.DEVICE_FALLBACK if source_type == "device" else self.config.SOFTWARE_FALLBACK
-    
+
     def generate_alert_name(self, severity: str, alert_type: str, source_name: str, source_type: str) -> str:
         """
         Generate a complete alert name for visualization.
@@ -84,13 +84,13 @@ class AlertNamingUtility:
             Formatted alert name (e.g., "Critical Hardware: Router819")
         """
         meaningful_name = self.extract_meaningful_name(source_name, source_type)
-        
+
         return self.config.NAME_FORMAT.format(
             severity=severity.title(),
             alert_type=alert_type.title(),
             source_name=meaningful_name
         )
-    
+
     def generate_alert_name_from_template(self, severity_enum, alert_type_enum, source_name: str, source_type: str) -> str:
         """
         Generate alert name from enum values (for AlertGenerator compatibility).

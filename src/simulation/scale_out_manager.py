@@ -11,27 +11,20 @@ This module enables live demonstration of multi-tenant scale-out capabilities
 without disrupting existing tenant operations.
 """
 
-import json
 import datetime
+import json
 import logging
 import sys
-import time
-from typing import Dict, List, Any, Optional, Tuple
-from pathlib import Path
 from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
 from arango import ArangoClient
-from arango.exceptions import (
-    ArangoServerError, DatabaseCreateError, GraphCreateError, 
-    CollectionCreateError, ServerConnectionError
-)
 
 # Import project modules
 from src.config.centralized_credentials import CredentialsManager
-from src.config.config_management import get_config, NamingConvention
+from src.config.config_management import NamingConvention, get_config
 from src.config.tenant_config import TenantConfig, TenantNamingConvention, create_tenant_config
-from src.ttl.ttl_constants import TTLConstants, TTLMessages, DEFAULT_TTL_DAYS
 from src.data_generation.asset_generator import AssetGenerator
-from src.database.database_deployment import DatabaseDeployment
 from src.database.oasis_cluster_setup import OasisClusterManager
 
 logger = logging.getLogger(__name__)
@@ -51,13 +44,13 @@ class ScaleOutMetrics:
     shards_rebalanced: int = 0
     operation_type: str = ""
     success: bool = False
-    
+
     def get_duration_seconds(self) -> float:
         """Get operation duration in seconds."""
         if self.operation_end:
             return (self.operation_end - self.operation_start).total_seconds()
         return 0.0
-    
+
     def get_summary(self) -> Dict[str, Any]:
         """Get summary of scale-out metrics."""
         return {
@@ -75,49 +68,49 @@ class ScaleOutMetrics:
 
 class TenantAdditionManager:
     """Manages addition of new tenants to existing database."""
-    
+
     def __init__(self, naming_convention: NamingConvention = NamingConvention.CAMEL_CASE):
         self.naming_convention = naming_convention
         self.app_config = get_config("production", naming_convention)
-        
+
         # Database connection
         creds = CredentialsManager.get_database_credentials()
         self.client = ArangoClient(hosts=creds.endpoint)
         self.database = None
         self.creds = creds
-        
+
         # Cluster manager for SmartGraph operations
         self.cluster_manager = OasisClusterManager()
-        
+
         # Track added tenants
         self.added_tenants: List[TenantConfig] = []
-    
+
     def connect_to_database(self) -> bool:
         """Connect to existing database."""
         try:
-            logger.info(f"[CONNECT] Connecting to existing database for tenant addition...")
+            logger.info("[CONNECT] Connecting to existing database for tenant addition...")
             self.database = self.client.db(
                 self.creds.database_name,
                 **CredentialsManager.get_database_params()
             )
-            
+
             # Test connection and get current state
             collections = self.database.collections()
             logger.info(f"[CONNECT] Connected successfully - {len(collections)} collections found")
-            
+
             # Connect cluster manager
             if not self.cluster_manager.connect():
                 return False
-            
+
             # Set cluster manager database
             self.cluster_manager.database = self.database
-            
+
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to connect to database: {str(e)}")
             return False
-    
+
     def get_current_tenants(self) -> List[str]:
         """Get list of current tenant IDs from database."""
         try:
@@ -125,19 +118,19 @@ class TenantAdditionManager:
             device_collection = self.app_config.get_collection_name("Device")
             if not device_collection or not self.database.has_collection(device_collection):
                 return []
-            
+
             collection = self.database.collection(device_collection)
-            
+
             # Get unique tenant attributes (smartgraph partitioning keys)
             aql = f"""
             FOR doc IN {device_collection}
                 COLLECT tenant_attr = doc.{self._get_tenant_attribute_field()}
                 RETURN tenant_attr
             """
-            
+
             cursor = self.database.aql.execute(aql)
             tenant_attrs = list(cursor)
-            
+
             # Extract tenant IDs from tenant attributes
             tenant_ids = []
             for attr in tenant_attrs:
@@ -146,19 +139,19 @@ class TenantAdditionManager:
                     if attr.startswith("tenant_") and attr.endswith("_attr"):
                         tenant_id = attr[7:-5]  # Remove "tenant_" and "_attr"
                         tenant_ids.append(tenant_id)
-            
+
             return tenant_ids
-            
+
         except Exception as e:
             logger.warning(f"Could not determine current tenants: {str(e)}")
             return []
-    
+
     def _get_tenant_attribute_field(self) -> str:
         """Get the standardized tenant attribute field name."""
         # Now using a consistent tenantId field across all documents
         return "tenantId"
-    
-    def create_new_tenant(self, tenant_name: str, scale_factor: int = 1, 
+
+    def create_new_tenant(self, tenant_name: str, scale_factor: int = 1,
                          description: str = "") -> TenantConfig:
         """Create a new tenant configuration."""
         return create_tenant_config(
@@ -166,24 +159,24 @@ class TenantAdditionManager:
             scale_factor=scale_factor,
             description=description or f"Scale-out tenant: {tenant_name}"
         )
-    
+
     def generate_tenant_data(self, tenant_config: TenantConfig) -> bool:
         """Generate data for a new tenant."""
         try:
             logger.info(f"\n[GENERATE] Generating data for new tenant: {tenant_config.tenant_name}")
             logger.info(f"   Tenant ID: {tenant_config.tenant_id}")
             logger.info(f"   Scale factor: {tenant_config.scale_factor}")
-            
+
             # Create generator for this tenant
             generator = AssetGenerator(
-                tenant_config, 
+                tenant_config,
                 environment="production",
                 naming_convention=self.naming_convention
             )
-            
+
             # Generate all data
             result = generator.generate_all_data()
-            
+
             if result:
                 data_counts = result.get("data_counts", {})
                 total_docs = sum(data_counts.values())
@@ -191,40 +184,40 @@ class TenantAdditionManager:
                 logger.info(f"   Data directory: {result.get('data_directory', 'Unknown')}")
                 return True
             else:
-                logger.error(f"Failed to generate data")
+                logger.error("Failed to generate data")
                 return False
-                
+
         except Exception as e:
             logger.error(f"Failed to generate tenant data: {str(e)}")
             return False
-    
+
     def deploy_tenant_to_database(self, tenant_config: TenantConfig) -> bool:
         """Deploy a new tenant's data to the existing database."""
         try:
             logger.info(f"\n[DEPLOY] Deploying tenant to database: {tenant_config.tenant_name}")
-            
+
             # Load tenant data files
             tenant_data_path = self.app_config.paths.get_tenant_data_path(tenant_config.tenant_id)
             if not tenant_data_path.exists():
                 logger.error(f"Tenant data directory not found: {tenant_data_path}")
                 return False
-            
+
             # Get file mappings for collections
             file_mappings = self._get_file_mappings()
-            
+
             total_loaded = 0
-            
+
             # Load each collection's data
             for filename, collection_name in file_mappings.items():
                 file_path = tenant_data_path / filename
                 if file_path.exists():
-                    with open(file_path, 'r') as f:
+                    with open(file_path) as f:
                         data = json.load(f)
-                    
+
                     if data:
                         collection = self.database.collection(collection_name)
                         result = collection.insert_many(data, overwrite=False)  # Don't overwrite existing
-                        
+
                         doc_count = len(data)
                         total_loaded += doc_count
                         logger.info(f"   [DONE] {collection_name}: {doc_count} documents")
@@ -232,22 +225,22 @@ class TenantAdditionManager:
                         logger.info(f"   [INFO] {collection_name}: empty file")
                 else:
                     logger.warning(f"   {filename}: file not found")
-            
+
             logger.info(f"   [TOTAL] Loaded {total_loaded} documents for tenant {tenant_config.tenant_id}")
-            
+
             # Tenants are partitions of the unified SmartGraph (FR3.1): no
             # per-tenant graph is created, only the shared one is checked
             if self.cluster_manager.verify_tenant_smartgraph_partition(tenant_config):
-                logger.info(f"   [GRAPH] Tenant partitioned in unified SmartGraph")
+                logger.info("   [GRAPH] Tenant partitioned in unified SmartGraph")
             else:
-                logger.warning(f"Unified SmartGraph check failed for tenant")
-            
+                logger.warning("Unified SmartGraph check failed for tenant")
+
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to deploy tenant to database: {str(e)}")
             return False
-    
+
     def _get_file_mappings(self) -> Dict[str, str]:
         """Get mapping of data files to collection names."""
         return {
@@ -263,69 +256,69 @@ class TenantAdditionManager:
             "hasDeviceSoftware.json": self.app_config.get_collection_name("hasDeviceSoftware"),
             "hasVersion.json": self.app_config.get_collection_name("hasVersion")
         }
-    
-    def add_tenant(self, tenant_name: str, scale_factor: int = 1, 
+
+    def add_tenant(self, tenant_name: str, scale_factor: int = 1,
                    description: str = "") -> Tuple[bool, TenantConfig]:
         """Add a complete new tenant to the existing database."""
         try:
             logger.info(f"\n{'='*60}")
             logger.info(f"ADDING NEW TENANT: {tenant_name}")
             logger.info(f"{'='*60}")
-            
+
             # Create tenant configuration
             tenant_config = self.create_new_tenant(tenant_name, scale_factor, description)
-            
+
             # Generate tenant data
             if not self.generate_tenant_data(tenant_config):
                 return False, tenant_config
-            
+
             # Deploy to database
             if not self.deploy_tenant_to_database(tenant_config):
                 return False, tenant_config
-            
+
             # Track added tenant
             self.added_tenants.append(tenant_config)
-            
+
             logger.info(f"\n[SUCCESS] Tenant '{tenant_name}' added successfully!")
             logger.info(f"   Tenant ID: {tenant_config.tenant_id}")
             logger.info(f"   Scale factor: {tenant_config.scale_factor}")
             logger.info(f"   SmartGraph: {TenantNamingConvention(tenant_config.tenant_id).smartgraph_name} (partition tenantId={tenant_config.tenant_id})")
-            
+
             return True, tenant_config
-            
+
         except Exception as e:
             logger.error(f"Failed to add tenant: {str(e)}")
             return False, tenant_config
-    
+
     def add_multiple_tenants(self, tenant_specs: List[Dict[str, Any]]) -> List[Tuple[bool, TenantConfig]]:
         """Add multiple tenants in sequence."""
         results = []
-        
+
         logger.info(f"\n{'='*60}")
         logger.info(f"ADDING MULTIPLE TENANTS: {len(tenant_specs)} tenants")
         logger.info(f"{'='*60}")
-        
+
         for i, spec in enumerate(tenant_specs, 1):
             logger.info(f"\n[TENANT {i}/{len(tenant_specs)}]")
-            
+
             success, tenant_config = self.add_tenant(
                 tenant_name=spec.get("name", f"Tenant {i}"),
                 scale_factor=spec.get("scale_factor", 1),
                 description=spec.get("description", "")
             )
-            
+
             results.append((success, tenant_config))
-            
+
             if success:
                 logger.info(f"[PROGRESS] {i}/{len(tenant_specs)} tenants added successfully")
             else:
                 logger.error(f"Failed to add tenant {i}/{len(tenant_specs)}")
-        
+
         successful = sum(1 for success, _ in results if success)
         logger.info(f"\n[SUMMARY] Added {successful}/{len(tenant_specs)} tenants successfully")
-        
+
         return results
-    
+
     def get_tenant_addition_summary(self) -> Dict[str, Any]:
         """Get summary of tenant addition operations."""
         return {
@@ -347,40 +340,40 @@ class TenantAdditionManager:
 
 class DatabaseServerManager:
     """Manages database server addition and cluster scaling."""
-    
+
     def __init__(self):
         creds = CredentialsManager.get_database_credentials()
         self.client = ArangoClient(hosts=creds.endpoint)
         self.database = None
         self.creds = creds
-    
+
     def connect_to_cluster(self) -> bool:
         """Connect to ArangoDB cluster."""
         try:
-            logger.info(f"[CONNECT] Connecting to ArangoDB cluster for server management...")
-            
+            logger.info("[CONNECT] Connecting to ArangoDB cluster for server management...")
+
             # Connect to system database for cluster operations
             self.sys_db = self.client.db('_system', **CredentialsManager.get_database_params())
-            
+
             # Connect to target database
             self.database = self.client.db(
                 self.creds.database_name,
                 **CredentialsManager.get_database_params()
             )
-            
-            logger.info(f"[CONNECT] Connected to cluster successfully")
+
+            logger.info("[CONNECT] Connected to cluster successfully")
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to connect to cluster: {str(e)}")
             return False
-    
+
     def get_cluster_info(self) -> Dict[str, Any]:
         """Get current cluster information."""
         try:
             # Note: In ArangoDB Oasis, detailed cluster management is typically
             # handled through the Oasis web interface. This provides basic info.
-            
+
             cluster_info = {
                 "timestamp": datetime.datetime.now().isoformat(),
                 "database": self.creds.database_name,
@@ -388,7 +381,7 @@ class DatabaseServerManager:
                 "total_documents": 0,
                 "server_info": {}
             }
-            
+
             # Get collection information
             collections = self.database.collections()
             for collection in collections:
@@ -400,20 +393,20 @@ class DatabaseServerManager:
                         "type": collection['type']
                     }
                     cluster_info["total_documents"] += count
-            
+
             # Get basic server information
             version_info = self.sys_db.version()
             cluster_info["server_info"] = {
                 "version": version_info if isinstance(version_info, str) else version_info.get('version', 'Unknown'),
                 "license": version_info.get('license', 'Unknown') if isinstance(version_info, dict) else 'Unknown'
             }
-            
+
             return cluster_info
-            
+
         except Exception as e:
             logger.error(f"Failed to get cluster info: {str(e)}")
             return {"error": str(e)}
-    
+
     def get_scaling_recommendations(self, target_server_count: int = 2) -> Dict[str, Any]:
         """
         Get recommendations for manual server addition.
@@ -422,11 +415,11 @@ class DatabaseServerManager:
         the web interface. This provides analysis to support manual operations.
         """
         logger.info(f"\n[ANALYZE] Analyzing cluster for manual addition of {target_server_count} database server(s)")
-        logger.info(f"[INFO] Server addition is performed manually via ArangoDB Oasis web interface")
-        
+        logger.info("[INFO] Server addition is performed manually via ArangoDB Oasis web interface")
+
         # Get current cluster state
         cluster_info = self.get_cluster_info()
-        
+
         recommendations_result = {
             "operation": "server_addition_analysis",
             "target_servers": target_server_count,
@@ -451,25 +444,25 @@ class DatabaseServerManager:
                 "current_server_info": cluster_info.get('server_info', {})
             }
         }
-        
-        logger.info(f"[ANALYSIS] Server addition analysis completed")
+
+        logger.info("[ANALYSIS] Server addition analysis completed")
         logger.info(f"   Target servers to add: {target_server_count}")
         logger.info(f"   Current collections: {len(cluster_info.get('collections', {}))}")
         logger.info(f"   Total documents: {cluster_info.get('total_documents', 0):,}")
-        logger.info(f"   Ready for manual server addition via Oasis interface")
-        
+        logger.info("   Ready for manual server addition via Oasis interface")
+
         return recommendations_result
 
 
 class ShardRebalancingManager:
     """Manages shard rebalancing across database servers."""
-    
+
     def __init__(self):
         creds = CredentialsManager.get_database_credentials()
         self.client = ArangoClient(hosts=creds.endpoint)
         self.database = None
         self.creds = creds
-    
+
     def connect_to_cluster(self) -> bool:
         """Connect to ArangoDB cluster."""
         try:
@@ -481,12 +474,12 @@ class ShardRebalancingManager:
         except Exception as e:
             logger.error(f"Failed to connect: {str(e)}")
             return False
-    
+
     def get_shard_distribution(self) -> Dict[str, Any]:
         """Get current shard distribution information."""
         try:
-            logger.info(f"[ANALYZE] Analyzing current shard distribution...")
-            
+            logger.info("[ANALYZE] Analyzing current shard distribution...")
+
             collections = self.database.collections()
             shard_info = {
                 "timestamp": datetime.datetime.now().isoformat(),
@@ -494,32 +487,32 @@ class ShardRebalancingManager:
                 "collections": {},
                 "total_shards": 0
             }
-            
+
             for collection in collections:
                 if not collection['name'].startswith('_'):  # Skip system collections
                     coll = self.database.collection(collection['name'])
-                    
+
                     # Get collection properties (includes shard information in cluster)
                     properties = coll.properties()
-                    
+
                     shard_info["collections"][collection['name']] = {
                         "type": collection['type'],
                         "document_count": coll.count(),
                         "shard_count": properties.get('numberOfShards', 1),
                         "replication_factor": properties.get('replicationFactor', 1)
                     }
-                    
+
                     shard_info["total_shards"] += properties.get('numberOfShards', 1)
-            
+
             logger.info(f"   [DONE] Analyzed {len(shard_info['collections'])} collections")
             logger.info(f"   Total shards: {shard_info['total_shards']}")
-            
+
             return shard_info
-            
+
         except Exception as e:
             logger.error(f"Failed to get shard distribution: {str(e)}")
             return {"error": str(e)}
-    
+
     def simulate_shard_rebalancing(self) -> Dict[str, Any]:
         """
         Simulate shard rebalancing across servers.
@@ -527,14 +520,14 @@ class ShardRebalancingManager:
         Note: In ArangoDB Oasis, shard rebalancing is typically automatic
         or managed through the web interface.
         """
-        logger.info(f"\n[SIMULATE] Simulating shard rebalancing operation")
-        
+        logger.info("\n[SIMULATE] Simulating shard rebalancing operation")
+
         # Get current shard distribution
         shard_info = self.get_shard_distribution()
-        
+
         if "error" in shard_info:
             return shard_info
-        
+
         # Simulate rebalancing process
         rebalancing_result = {
             "operation": "shard_rebalancing_simulation",
@@ -558,24 +551,24 @@ class ShardRebalancingManager:
             "total_shards": shard_info.get("total_shards", 0),
             "estimated_duration": "5-15 minutes depending on data size"
         }
-        
-        logger.info(f"[SIMULATION] Shard rebalancing simulation completed")
+
+        logger.info("[SIMULATION] Shard rebalancing simulation completed")
         logger.info(f"   Collections to rebalance: {len(rebalancing_result['collections_affected'])}")
         logger.info(f"   Total shards: {rebalancing_result['total_shards']}")
-        
+
         return rebalancing_result
-    
+
     def analyze_shard_distribution(self) -> Dict[str, Any]:
         """Analyze and return detailed shard distribution information."""
         try:
-            logger.info(f"\n[ANALYSIS] Analyzing shard distribution and balance...")
-            
+            logger.info("\n[ANALYSIS] Analyzing shard distribution and balance...")
+
             # Get base shard information
             shard_info = self.get_shard_distribution()
-            
+
             if "error" in shard_info:
                 return shard_info
-            
+
             # Add analysis metrics
             analysis = {
                 "timestamp": datetime.datetime.now().isoformat(),
@@ -589,12 +582,12 @@ class ShardRebalancingManager:
                 },
                 "recommendations": []
             }
-            
+
             collections = shard_info.get("collections", {})
             if collections:
                 total_shards = sum(coll.get("shard_count", 1) for coll in collections.values())
                 analysis["balance_metrics"]["average_shards_per_collection"] = total_shards / len(collections)
-                
+
                 # Analyze distribution
                 shard_counts = {}
                 for coll_name, coll_info in collections.items():
@@ -602,9 +595,9 @@ class ShardRebalancingManager:
                     if shard_count not in shard_counts:
                         shard_counts[shard_count] = 0
                     shard_counts[shard_count] += 1
-                
+
                 analysis["balance_metrics"]["shard_distribution_summary"] = shard_counts
-                
+
                 # Generate recommendations
                 if total_shards > 20:
                     analysis["recommendations"].append("Consider shard rebalancing for large cluster")
@@ -612,15 +605,15 @@ class ShardRebalancingManager:
                     analysis["recommendations"].append("Uneven shard distribution detected")
                 else:
                     analysis["recommendations"].append("Shard distribution appears balanced")
-            
+
             logger.info(f"   [ANALYSIS] Complete - {analysis['balance_metrics']['total_collections']} collections analyzed")
             logger.info(f"   [SHARDS] Total: {analysis['balance_metrics']['total_shards']}")
-            
+
             for rec in analysis["recommendations"]:
                 logger.info(f"   [RECOMMENDATION] {rec}")
-            
+
             return analysis
-            
+
         except Exception as e:
             logger.error(f"Failed to analyze shard distribution: {str(e)}")
             return {"error": str(e)}
@@ -633,40 +626,40 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     parser = argparse.ArgumentParser(description="Multi-tenant scale-out management")
-    parser.add_argument("--operation", choices=["add-tenant", "add-tenants", "server-info", "shard-info"], 
+    parser.add_argument("--operation", choices=["add-tenant", "add-tenants", "server-info", "shard-info"],
                        default="add-tenant", help="Scale-out operation to perform")
-    parser.add_argument("--tenant-name", default="Scale-Out Demo Corp", 
+    parser.add_argument("--tenant-name", default="Scale-Out Demo Corp",
                        help="Name for new tenant")
     parser.add_argument("--scale-factor", type=int, default=1,
                        help="Scale factor for tenant data generation")
     parser.add_argument("--naming", choices=["camelCase", "snake_case"], default="camelCase",
                        help="Naming convention")
-    
+
     args = parser.parse_args()
-    
+
     # Convert naming argument to enum
     naming_convention = NamingConvention.CAMEL_CASE if args.naming == "camelCase" else NamingConvention.SNAKE_CASE
-    
+
     if args.operation == "add-tenant":
         # Add single tenant
         manager = TenantAdditionManager(naming_convention)
-        
+
         if not manager.connect_to_database():
             sys.exit(1)
-        
+
         success, tenant_config = manager.add_tenant(
-            args.tenant_name, 
+            args.tenant_name,
             args.scale_factor
         )
-        
+
         if success:
-            logger.info(f"\n[SUCCESS] Tenant addition completed successfully!")
+            logger.info("\n[SUCCESS] Tenant addition completed successfully!")
             summary = manager.get_tenant_addition_summary()
             logger.info(f"Summary: {json.dumps(summary, indent=2)}")
         else:
-            logger.error(f"\n[ERROR] Tenant addition failed!")
+            logger.error("\n[ERROR] Tenant addition failed!")
             sys.exit(1)
-    
+
     elif args.operation == "add-tenants":
         # Add multiple tenants
         tenant_specs = [
@@ -674,47 +667,47 @@ def main():
             {"name": "Manufacturing Inc", "scale_factor": 1, "description": "Manufacturing company"},
             {"name": "Tech Startup", "scale_factor": 1, "description": "Technology startup"}
         ]
-        
+
         manager = TenantAdditionManager(naming_convention)
-        
+
         if not manager.connect_to_database():
             sys.exit(1)
-        
+
         results = manager.add_multiple_tenants(tenant_specs)
         successful = sum(1 for success, _ in results if success)
-        
+
         logger.info(f"\n[FINAL] Added {successful}/{len(tenant_specs)} tenants successfully")
-    
+
     elif args.operation == "server-info":
         # Get server information
         server_manager = DatabaseServerManager()
-        
+
         if not server_manager.connect_to_cluster():
             sys.exit(1)
-        
+
         cluster_info = server_manager.get_cluster_info()
-        logger.info(f"\nCluster Information:")
+        logger.info("\nCluster Information:")
         logger.info(json.dumps(cluster_info, indent=2))
-        
+
         # Get scaling recommendations
         recommendations = server_manager.get_scaling_recommendations(2)
-        logger.info(f"\nServer Addition Recommendations:")
+        logger.info("\nServer Addition Recommendations:")
         logger.info(json.dumps(recommendations, indent=2))
-    
+
     elif args.operation == "shard-info":
         # Get shard information and simulate rebalancing
         shard_manager = ShardRebalancingManager()
-        
+
         if not shard_manager.connect_to_cluster():
             sys.exit(1)
-        
+
         shard_info = shard_manager.get_shard_distribution()
-        logger.info(f"\nShard Distribution:")
+        logger.info("\nShard Distribution:")
         logger.info(json.dumps(shard_info, indent=2))
-        
+
         # Simulate rebalancing
         rebalancing = shard_manager.simulate_shard_rebalancing()
-        logger.info(f"\nShard Rebalancing Simulation:")
+        logger.info("\nShard Rebalancing Simulation:")
         logger.info(json.dumps(rebalancing, indent=2))
 
 

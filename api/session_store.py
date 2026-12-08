@@ -5,14 +5,13 @@ Credentials are held server-side only. The browser receives an opaque session
 identifier and sends it back in the X-Session-Id header.
 """
 
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-import secrets
 from typing import Dict, List, Optional
 
 from arango import ArangoClient
 from arango.database import StandardDatabase
-
 
 SESSION_TTL_HOURS = 8
 
