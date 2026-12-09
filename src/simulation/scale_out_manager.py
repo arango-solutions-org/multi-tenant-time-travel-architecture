@@ -14,8 +14,12 @@ without disrupting existing tenant operations.
 import datetime
 import json
 import logging
+import os
+import shutil
 import sys
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from arango import ArangoClient
@@ -28,6 +32,44 @@ from src.data_generation.asset_generator import AssetGenerator
 from src.database.oasis_cluster_setup import OasisClusterManager
 
 logger = logging.getLogger(__name__)
+
+
+def remove_tenant_from_registry(registry_path: Path, tenant_id: str) -> bool:
+    """
+    Atomically remove ``tenant_id`` from ``tenant_registry_time_travel.json`` (FR4.4).
+
+    Returns:
+        bool: True if the tenant entry existed and was removed, False if the
+        registry file does not exist or did not contain ``tenant_id``.
+    """
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("tenant_id must be a non-empty string")
+    if not registry_path.exists():
+        return False
+
+    with open(registry_path, encoding="utf-8") as f:
+        registry = json.load(f)
+
+    tenants = registry.get("tenants")
+    if not isinstance(tenants, dict) or tenant_id not in tenants:
+        return False
+
+    del tenants[tenant_id]
+    if isinstance(registry.get("summary"), dict):
+        registry["summary"]["totalTenants"] = len(tenants)
+
+    fd, tmp_path = tempfile.mkstemp(dir=registry_path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            json.dump(registry, tmp_file, indent=2)
+        os.replace(tmp_path, registry_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+    logger.info(f"[DONE] Removed tenant '{tenant_id}' from registry {registry_path}")
+    return True
 
 
 @dataclass
@@ -289,6 +331,54 @@ class TenantAdditionManager:
         except Exception as e:
             logger.error(f"Failed to add tenant: {str(e)}")
             return False, tenant_config
+
+    def delete_tenant(
+        self,
+        tenant_id: str,
+        remove_local_files: bool = True,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Remove a single tenant's partition data, registry entry, and local files (FR3.3, FR4.4).
+
+        Leaves all other tenants and shared satellite taxonomy collections intact.
+        """
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+
+        # Guard against path traversal before resolving tenant_<id> under data_directory
+        data_dir = self.app_config.paths.data_directory.resolve()
+        tenant_dir = self.app_config.paths.get_tenant_data_path(tenant_id).resolve()
+        if tenant_dir.parent != data_dir:
+            raise ValueError(
+                f"Invalid tenant_id '{tenant_id}': resolved path escapes data directory"
+            )
+
+        db_result = self.cluster_manager.delete_tenant_data(
+            tenant_id,
+            naming_convention=self.naming_convention,
+            dry_run=dry_run,
+        )
+
+        registry_path = self.app_config.paths.data_directory / "tenant_registry_time_travel.json"
+        registry_updated = False
+        local_files_removed = False
+
+        if not dry_run:
+            registry_updated = remove_tenant_from_registry(registry_path, tenant_id)
+            if remove_local_files and tenant_dir.exists():
+                shutil.rmtree(tenant_dir)
+                local_files_removed = True
+                logger.info(f"[DONE] Removed local tenant data directory: {tenant_dir}")
+            self.added_tenants = [t for t in self.added_tenants if t.tenant_id != tenant_id]
+
+        return {
+            "tenant_id": tenant_id,
+            "dry_run": dry_run,
+            "database": db_result,
+            "registry_updated": registry_updated,
+            "local_files_removed": local_files_removed,
+        }
 
     def add_multiple_tenants(self, tenant_specs: List[Dict[str, Any]]) -> List[Tuple[bool, TenantConfig]]:
         """Add multiple tenants in sequence."""

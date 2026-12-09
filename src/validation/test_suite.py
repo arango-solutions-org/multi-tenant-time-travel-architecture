@@ -285,6 +285,211 @@ class TestTenantConfiguration(unittest.TestCase):
         self.assertIn(["tenantId", "status", "severity"], persistent)
         self.assertIn(["tenantId", "alertType", "severity"], persistent)
 
+    def test_delete_unified_smartgraph(self):
+        """delete_unified_smartgraph deletes the graph and verifies removal (FR3.3)."""
+        from src.database.database_deployment import delete_unified_smartgraph
+
+        class FakeDatabase:
+            def __init__(self, graphs, sticky=False):
+                self.graphs = set(graphs)
+                self.sticky = sticky
+                self.calls = []
+
+            def has_graph(self, name):
+                return name in self.graphs
+
+            def delete_graph(self, name, ignore_missing=False, drop_collections=None):
+                self.calls.append((name, ignore_missing, drop_collections))
+                if not self.sticky:
+                    self.graphs.discard(name)
+                return True
+
+        db = FakeDatabase({"network_assets_smartgraph"})
+        self.assertTrue(delete_unified_smartgraph(db, drop_collections=True))
+        self.assertEqual(db.calls, [("network_assets_smartgraph", True, True)])
+        self.assertFalse(db.has_graph("network_assets_smartgraph"))
+
+        # Missing graph returns False when ignore_missing=True, raises when False
+        self.assertFalse(delete_unified_smartgraph(db, ignore_missing=True))
+        with self.assertRaises(ValueError):
+            delete_unified_smartgraph(db, ignore_missing=False)
+
+        # Empty name rejected
+        with self.assertRaises(ValueError):
+            delete_unified_smartgraph(db, name="  ")
+
+        # Read-back verification fails loudly if graph still exists
+        sticky_db = FakeDatabase({"network_assets_smartgraph"}, sticky=True)
+        with self.assertRaises(RuntimeError):
+            delete_unified_smartgraph(sticky_db)
+
+    def test_delete_tenant_data_and_dry_run(self):
+        """Per-tenant deletion removes edges before vertices, skips satellites, and batches dry-run (FR3.3, FR4.4)."""
+        from src.config.config_management import NamingConvention
+        from src.database.oasis_cluster_setup import (
+            OasisClusterManager,
+            get_tenant_scoped_collections,
+        )
+
+        # Satellite collections are never included in tenant-scoped deletion
+        camel_cols = get_tenant_scoped_collections(NamingConvention.CAMEL_CASE)
+        self.assertNotIn("Class", camel_cols)
+        self.assertNotIn("subClassOf", camel_cols)
+        self.assertLess(camel_cols.index("hasConnection"), camel_cols.index("Device"))
+        self.assertLess(camel_cols.index("hasAlert"), camel_cols.index("Alert"))
+
+        snake_cols = get_tenant_scoped_collections(NamingConvention.SNAKE_CASE)
+        self.assertNotIn("class", snake_cols)
+        self.assertNotIn("sub_class_of", snake_cols)
+        self.assertIn("device", snake_cols)
+        self.assertIn("has_connection", snake_cols)
+
+        class FakeAQL:
+            def __init__(self, docs_by_coll):
+                self.docs_by_coll = docs_by_coll
+                self.executed = []
+
+            def execute(self, query, bind_vars=None):
+                self.executed.append((query, dict(bind_vars or {})))
+                if "REMOVE doc IN" in query:
+                    coll = bind_vars["@collection"]
+                    tid = bind_vars["tenant_id"]
+                    kept = [d for d in self.docs_by_coll[coll] if d["tenantId"] != tid]
+                    removed = len(self.docs_by_coll[coll]) - len(kept)
+                    self.docs_by_coll[coll] = kept
+                    return [1] * removed
+                # Batched count query
+                tid = bind_vars["tenant_id"]
+                counts = {}
+                for key, coll in bind_vars.items():
+                    if key.startswith("@col_"):
+                        counts[coll] = sum(1 for d in self.docs_by_coll[coll] if d["tenantId"] == tid)
+                return [counts]
+
+        class FakeDatabase:
+            def __init__(self, docs_by_coll):
+                self.docs_by_coll = docs_by_coll
+                self.aql = FakeAQL(docs_by_coll)
+                self.collections_calls = 0
+
+            def collections(self):
+                self.collections_calls += 1
+                return [{"name": name} for name in self.docs_by_coll]
+
+        docs = {
+            "hasConnection": [{"tenantId": "t1"}, {"tenantId": "t2"}],
+            "Device": [{"tenantId": "t1"}, {"tenantId": "t1"}, {"tenantId": "t2"}],
+            "Alert": [{"tenantId": "t1"}],
+            "Class": [{"tenantId": "shared"}, {"tenantId": "t1"}],  # satellite: must not be touched
+            "subClassOf": [{"tenantId": "shared"}],
+        }
+        db = FakeDatabase(docs)
+        manager = OasisClusterManager.__new__(OasisClusterManager)
+        manager.database = db
+
+        # Dry-run uses 1 collections() snapshot + 1 batched AQL query and deletes nothing
+        preview = manager.delete_tenant_data("t1", dry_run=True)
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(preview["total_deleted"], 4)
+        self.assertEqual(preview["deleted_by_collection"], {"hasConnection": 1, "Device": 2, "Alert": 1})
+        self.assertEqual(db.collections_calls, 1)
+        self.assertEqual(len(db.aql.executed), 1)
+        self.assertEqual(len(docs["Device"]), 3)
+
+        # Real delete removes only t1, edges before vertices, leaving t2 and satellites intact
+        db.aql.executed.clear()
+        result = manager.delete_tenant_data("t1", dry_run=False)
+        self.assertFalse(result["dry_run"])
+        self.assertEqual(result["total_deleted"], 4)
+        delete_order = [bv["@collection"] for _, bv in db.aql.executed]
+        self.assertEqual(delete_order, ["hasConnection", "Device", "Alert"])
+        self.assertEqual(docs["hasConnection"], [{"tenantId": "t2"}])
+        self.assertEqual(docs["Device"], [{"tenantId": "t2"}])
+        self.assertEqual(docs["Alert"], [])
+        self.assertEqual(len(docs["Class"]), 2)
+        self.assertEqual(len(docs["subClassOf"]), 1)
+
+        # Empty tenant_id rejected
+        with self.assertRaises(ValueError):
+            manager.delete_tenant_data("   ")
+
+    def test_remove_tenant_from_registry_and_files(self):
+        """TenantAdditionManager.delete_tenant updates registry atomically and guards paths (FR4.4)."""
+        import json
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        from src.config.config_management import ApplicationPaths, ConfigurationManager, NamingConvention
+        from src.simulation.scale_out_manager import TenantAdditionManager, remove_tenant_from_registry
+
+        temp_root = Path(tempfile.mkdtemp())
+        try:
+            data_dir = temp_root / "data"
+            data_dir.mkdir(parents=True)
+            t1_dir = data_dir / "tenant_t1"
+            t2_dir = data_dir / "tenant_t2"
+            t1_dir.mkdir()
+            t2_dir.mkdir()
+            (t1_dir / "Device.json").write_text("[]", encoding="utf-8")
+
+            registry_path = data_dir / "tenant_registry_time_travel.json"
+            registry_path.write_text(
+                json.dumps({
+                    "tenants": {"t1": {"tenantName": "One"}, "t2": {"tenantName": "Two"}},
+                    "summary": {"totalTenants": 2},
+                }),
+                encoding="utf-8",
+            )
+
+            class FakeClusterManager:
+                def delete_tenant_data(self, tenant_id, naming_convention=NamingConvention.CAMEL_CASE, dry_run=False):
+                    return {"tenant_id": tenant_id, "dry_run": dry_run, "deleted_by_collection": {}, "total_deleted": 0}
+
+            app_config = ConfigurationManager.__new__(ConfigurationManager)
+            app_config.paths = ApplicationPaths(
+                project_root=temp_root,
+                data_directory=data_dir,
+                docs_directory=temp_root / "docs",
+                logs_directory=temp_root / "logs",
+                reports_directory=temp_root / "reports",
+            )
+
+            manager = TenantAdditionManager.__new__(TenantAdditionManager)
+            manager.naming_convention = NamingConvention.CAMEL_CASE
+            manager.app_config = app_config
+            manager.cluster_manager = FakeClusterManager()
+            manager.added_tenants = [create_tenant_config("One"), create_tenant_config("Two")]
+            manager.added_tenants[0].tenant_id = "t1"
+            manager.added_tenants[1].tenant_id = "t2"
+
+            # Path traversal rejected before touching DB or files
+            with self.assertRaises(ValueError):
+                manager.delete_tenant("../escape")
+
+            # Dry-run leaves registry and local files untouched
+            dry = manager.delete_tenant("t1", remove_local_files=True, dry_run=True)
+            self.assertFalse(dry["registry_updated"])
+            self.assertFalse(dry["local_files_removed"])
+            self.assertTrue(t1_dir.exists())
+
+            # Real delete removes t1 from registry + disk while keeping t2 intact
+            res = manager.delete_tenant("t1", remove_local_files=True, dry_run=False)
+            self.assertTrue(res["registry_updated"])
+            self.assertTrue(res["local_files_removed"])
+            self.assertFalse(t1_dir.exists())
+            self.assertTrue(t2_dir.exists())
+            self.assertEqual([t.tenant_id for t in manager.added_tenants], ["t2"])
+
+            updated = json.loads(registry_path.read_text(encoding="utf-8"))
+            self.assertEqual(list(updated["tenants"].keys()), ["t2"])
+            self.assertEqual(updated["summary"]["totalTenants"], 1)
+
+            # Removing an absent tenant is idempotent and returns False
+            self.assertFalse(remove_tenant_from_registry(registry_path, "t1"))
+        finally:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
 
 class TestDataGeneration(unittest.TestCase):
     """Test data generation functionality."""
