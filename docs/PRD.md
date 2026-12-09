@@ -25,7 +25,7 @@ The primary objective is to create a fully automated, end-to-end demo lifecycle 
 
 ### Success Criteria
 - Generate isolated tenant datasets with configurable parameters
-- Create tenant-specific Arango smartgraphs
+- Provision a unified disjoint Arango SmartGraph with per-tenant partitions
 - Validate complete data isolation between tenants
 - Demonstrate scalable tenant provisioning and horizontal scale-out
 - Implement automated temporal data lifecycle management
@@ -50,7 +50,7 @@ The primary objective is to create a fully automated, end-to-end demo lifecycle 
 
 The `scalable-multi-tenant-temporal-graph-reference-implementation` repository provides comprehensive reference architecture patterns including data generation, deployment automation, and interactive demonstrations:
 
-* **Tenant-Specific Data:** The script must generate distinct, partitioned data sets for multiple tenants. Each tenant's data will be part of its own disjoint smartgraph.
+* **Tenant-Specific Data:** The script must generate distinct, partitioned data sets for multiple tenants. Each tenant's data will occupy its own disjoint partition within the shared SmartGraph.
 
 * **Temporal Fields:** Ensure the data includes consistent temporal attributes for time travel and TTL lifecycle management. **As implemented:** each document carries `created` (when this version became active), `expired` (when superseded; `NEVER_EXPIRES` for current versions), and `ttlExpireAt` (TTL index target for historical records).
 
@@ -62,7 +62,7 @@ The `scalable-multi-tenant-temporal-graph-reference-implementation` repository p
 
 The database schema and indexing strategy must be designed for performance and lifecycle management.
 
-* **Disjoint Smartgraphs:** The data will be loaded into one or more **disjoint smartgraphs**. Each graph will be configured to represent a separate tenant, with its own independent `smartGraphAttribute`.
+* **Disjoint Smartgraph:** The data will be loaded into a single unified **disjoint SmartGraph** shared by all tenants. The graph is sharded on the `tenantId` smartGraphAttribute, so each tenant occupies its own fully isolated disjoint partition within the shared graph.
 
 * **Time Travel Blueprint:** The graph model must adhere to the time travel blueprint where temporal observations are stored as vertices, and edges connect these observations to the assets they describe.
 
@@ -103,9 +103,9 @@ A series of scripts must be developed to manage the entire demo lifecycle. These
 - **FR2.9**: Support dual naming conventions (camelCase default, snake_case alternative) configurable per tenant
 
 #### FR3: SmartGraph Configuration
-- **FR3.1**: Create disjoint smartgraph definitions for each tenant
+- **FR3.1**: Provision a single unified disjoint SmartGraph (`network_assets_smartgraph`) with smartGraphAttribute `tenantId`; each tenant occupies its own disjoint partition within the shared graph
 - **FR3.2**: Generate Arango setup scripts for tenant provisioning
-- **FR3.3**: Support tenant graph creation and deletion
+- **FR3.3**: Support unified SmartGraph creation/deletion and tenant partition provisioning/removal
 - **FR3.4**: Validate smartgraph disjoint properties
 - **FR3.5**: Implement time travel blueprint graph model with temporal observations as vertices
 - **FR3.6**: Create satellite graph for device taxonomy with global replication
@@ -294,11 +294,11 @@ data/
 ```
 
 ### SmartGraph Definition
-Each tenant will have a disjoint smartgraph with:
-- **Graph Name**: `tenant_{tenant_id}_network_assets`
-- **Vertex Collections**: All tenant-scoped vertex collections
-- **Edge Definitions**: All tenant-scoped edge collections with proper from/to mappings
-- **Disjoint Property**: Ensures complete isolation between tenant graphs
+All tenants share a single unified disjoint SmartGraph:
+- **Graph Name**: `network_assets_smartgraph`
+- **Vertex Collections**: Shared vertex collections (Device, Location, Software, proxies, Alert), partitioned by `tenantId`
+- **Edge Definitions**: Shared edge collections with proper from/to mappings
+- **Disjoint Property**: `smart_field="tenantId"` guarantees shard-level isolation between tenant partitions; cross-tenant edges are impossible by construction
 
 ## Implementation Phases
 
@@ -455,3 +455,30 @@ hasAlert (Edge Collection):
 - **TTL Management**: Resolved alerts automatically age out (demo: 5min, production: 30 days) [COMPLETE]
 - **Real-time Simulation**: On-demand alert generation during demonstrations [COMPLETE]
 - **Name Properties**: Enhanced visualization with meaningful alert names [COMPLETE]
+
+## 7. Interactive Point-in-Time Visualization (Frontend & API)
+
+The reference implementation includes an interactive visualization stack for exploring
+point-in-time graph snapshots during demonstrations.
+
+### 7.1 Requirements
+
+- **FR7.1**: A React + TypeScript frontend SHALL allow a presenter to log in with an
+  Arango endpoint, username, and password, select an accessible database and a tenant,
+  and explore the graph state at any Unix timestamp via a time slider, in both 2D and
+  3D graph views (with tenant selection and an availability timeline).
+- **FR7.2**: A local FastAPI service SHALL mediate all database access. Credentials
+  SHALL be held only in the backend's in-memory session store; the browser SHALL
+  receive only an opaque session token.
+- **FR7.3**: Point-in-time queries SHALL select document versions active at the
+  requested timestamp using `created <= t AND expired > t`, per the time travel
+  blueprint.
+- **FR7.4**: The API SHALL permit cross-origin requests from the frontend dev origin,
+  including OPTIONS preflight handling in the CORS middleware.
+
+### 7.2 Implementation Status: [COMPLETE]
+- **Frontend**: frontend/src/App.tsx (2D/3D graph views, tenant selection,
+  availability timeline, time slider) [COMPLETE]
+- **Backend**: api/app.py (FastAPI app, session store), api/session_store.py
+  (in-memory credential sessions), api/queries.py (point-in-time AQL) [COMPLETE]
+- **CORS**: explicit OPTIONS method allowance in CORS middleware [COMPLETE]
