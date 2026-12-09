@@ -223,6 +223,23 @@ class DatabaseDeployment:
                  "fields": ["_to", "_fromType"], "name": "idx_version_to_fromtype"},
             ]
 
+            # Alert lookups (PRD 6.1, Performance Optimization): every alert
+            # query is tenant-scoped, so tenantId leads both indexes. A
+            # persistent index also serves any leading prefix of its fields:
+            #   (tenantId, status, severity) -> a tenant's alerts, its active
+            #       alerts, its active critical alerts
+            #   (tenantId, alertType, severity) -> a tenant's alerts of one type,
+            #       optionally of one severity
+            alert_collection = self.app_config.get_collection_name("alerts")
+            index_configs += [
+                {"collection": alert_collection, "type": "persistent",
+                 "fields": ["tenantId", "status", "severity"],
+                 "name": "idx_alert_tenant_status_severity"},
+                {"collection": alert_collection, "type": "persistent",
+                 "fields": ["tenantId", "alertType", "severity"],
+                 "name": "idx_alert_tenant_type_severity"},
+            ]
+
             # MDI-prefixed indexes on [created, expired] for every temporal collection
             for coll_name in TEMPORAL_COLLECTIONS:
                 safe = coll_name[0].lower() + coll_name[1:]

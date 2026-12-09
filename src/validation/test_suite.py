@@ -245,6 +245,47 @@ class TestTenantConfiguration(unittest.TestCase):
                                        edge_definitions=edge_definitions,
                                        smart_field="tenantId", satellites=["Class"])
 
+    def test_alert_indexes_created(self):
+        """Deployment indexes Alert on tenantId, status, severity and alertType (PRD 6.1)."""
+        from src.config.config_management import ConfigurationManager, NamingConvention
+        from src.database.database_deployment import DatabaseDeployment
+
+        class FakeCollection:
+            def __init__(self):
+                self.indexes_added = []
+
+            def add_index(self, spec):
+                self.indexes_added.append(spec)
+
+        class FakeDatabase:
+            def __init__(self, names):
+                self.collections = {name: FakeCollection() for name in names}
+
+            def has_collection(self, name):
+                return name in self.collections
+
+            def collection(self, name):
+                return self.collections[name]
+
+        class NoTTL:
+            def get_arango_index_specs(self):
+                return []
+
+        # The real collection-name lookup, without the credentials get_config() requires
+        app_config = ConfigurationManager.__new__(ConfigurationManager)
+        app_config.collections = CollectionConfiguration.get_config(NamingConvention.CAMEL_CASE)
+        alert = app_config.get_collection_name("alerts")
+        deployment = DatabaseDeployment.__new__(DatabaseDeployment)
+        deployment.app_config = app_config
+        deployment.ttl_manager = NoTTL()
+        deployment.database = FakeDatabase([alert])
+
+        self.assertTrue(deployment.create_indexes())
+        persistent = [spec["fields"] for spec in deployment.database.collections[alert].indexes_added
+                      if spec["type"] == "persistent"]
+        self.assertIn(["tenantId", "status", "severity"], persistent)
+        self.assertIn(["tenantId", "alertType", "severity"], persistent)
+
 
 class TestDataGeneration(unittest.TestCase):
     """Test data generation functionality."""
