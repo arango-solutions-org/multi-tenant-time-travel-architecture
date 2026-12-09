@@ -1204,53 +1204,42 @@ class AutomatedDemoWalkthrough:
             except Exception as e:
                 self.demo_print(f"   [WARNING] Graph check error: {e}", "verbose")
 
-            # Show alert correlation capabilities
-            self.demo_progress(5, 6, "Demonstrating alert correlation",
-                             "Showing how alerts relate to devices, software, and locations")
-
-            alert_collection = self.config_manager.get_collection_name("alerts")
-            has_alert_collection = self.config_manager.get_collection_name("has_alerts")
-            device_out_collection = self.config_manager.get_collection_name("device_outs")
-            software_out_collection = self.config_manager.get_collection_name("software_outs")
-            correlation_query = f"""
-            FOR alert IN {alert_collection}
-                FILTER alert.tenantId == "{demo_tenant_id}"
-                FOR edge IN {has_alert_collection}
-                    FILTER edge._to == alert._id
-                    FOR source IN UNION(
-                        (FOR d IN {device_out_collection} FILTER d._id == edge._from RETURN {{type: "device", name: d.name, id: d._id}}),
-                        (FOR s IN {software_out_collection} FILTER s._id == edge._from RETURN {{type: "software", name: s.name, id: s._id}})
-                    )
-                    RETURN {{
-                        alert_name: alert.name,
-                        alert_severity: alert.severity,
-                        alert_status: alert.status,
-                        source_type: source.type,
-                        source_name: source.name,
-                        source_id: source.id
-                    }}
-            """
+            # Show alert correlation and trending capabilities
+            self.demo_progress(5, 6, "Demonstrating alert correlation & trending",
+                             "Showing how alerts relate to devices, software, locations, and time trends")
 
             try:
-                cursor = self.database.aql.execute(correlation_query)
-                correlations = list(cursor)
+                correlations = alert_simulator.get_alert_correlations(demo_tenant_id)
+                trends = alert_simulator.get_alert_trends(demo_tenant_id, bucket_seconds=3600)
 
                 self.demo_print("\nAlert Correlation Analysis:", "critical")
-                self.demo_print(f"   Found {len(correlations)} alert-to-source relationships", "info")
+                self.demo_print(f"   Found {len(correlations)} alert-to-asset relationships", "info")
 
                 if correlations and not self.verbose:
                     for corr in correlations[-3:]:  # Show last 3
                         status_icon = "[ACTIVE]" if corr['alert_status'] == 'active' else "[RESOLVED]"
-                        self.demo_print(f"   {status_icon} {corr['alert_name']} <- {corr['source_type']}: {corr['source_name']}", "info")
+                        loc_names = ", ".join(loc['name'] for loc in corr.get('locations', []) if loc.get('name')) or "unassigned"
+                        self.demo_print(
+                            f"   {status_icon} {corr['alert_name']} <- {corr['source_type']}: {corr['source_name']} (location: {loc_names})",
+                            "info"
+                        )
+
+                self.demo_print(f"   Alert trend buckets (1h): {len(trends)} bucket(s)", "info")
+                if trends and not self.verbose:
+                    latest = trends[-1]
+                    self.demo_print(
+                        f"   Latest bucket: {latest['total']} total ({latest['active']} active, {latest['resolved']} resolved)",
+                        "info"
+                    )
 
             except Exception as e:
-                self.demo_print(f"   [WARNING] Correlation query error: {e}", "verbose")
+                self.demo_print(f"   [WARNING] Correlation/trending query error: {e}", "verbose")
 
             # Show final alert summary
             self.demo_progress(6, 6, "Final alert system summary",
                              "Comprehensive overview of alert system capabilities")
 
-            final_summary = alert_simulator.get_alert_summary(demo_tenant_id)
+            final_summary = alert_simulator.get_alert_status(demo_tenant_id)
 
             self.demo_print("\nALERT SYSTEM DEMONSTRATION SUMMARY:", "critical")
             self.demo_print(f"   Total alerts: {final_summary['total_alerts']}", "info")
