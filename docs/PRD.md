@@ -25,7 +25,7 @@ The primary objective is to create a fully automated, end-to-end demo lifecycle 
 
 ### Success Criteria
 - Generate isolated tenant datasets with configurable parameters
-- Create tenant-specific Arango smartgraphs
+- Provision a unified disjoint Arango SmartGraph with per-tenant partitions
 - Validate complete data isolation between tenants
 - Demonstrate scalable tenant provisioning and horizontal scale-out
 - Implement automated temporal data lifecycle management
@@ -50,7 +50,7 @@ The primary objective is to create a fully automated, end-to-end demo lifecycle 
 
 The `scalable-multi-tenant-temporal-graph-reference-implementation` repository provides comprehensive reference architecture patterns including data generation, deployment automation, and interactive demonstrations:
 
-* **Tenant-Specific Data:** The script must generate distinct, partitioned data sets for multiple tenants. Each tenant's data will be part of its own disjoint smartgraph.
+* **Tenant-Specific Data:** The script must generate distinct, partitioned data sets for multiple tenants. Each tenant's data will occupy its own disjoint partition within the shared SmartGraph.
 
 * **Temporal Fields:** Ensure the data includes consistent temporal attributes for time travel and TTL lifecycle management. **As implemented:** each document carries `created` (when this version became active), `expired` (when superseded; `NEVER_EXPIRES` for current versions), and `ttlExpireAt` (TTL index target for historical records).
 
@@ -105,7 +105,7 @@ A series of scripts must be developed to manage the entire demo lifecycle. These
 #### FR3: SmartGraph Configuration
 - **FR3.1**: Provision a single unified disjoint SmartGraph (`network_assets_smartgraph`) with smartGraphAttribute `tenantId`; each tenant occupies its own disjoint partition within the shared graph
 - **FR3.2**: Generate Arango setup scripts for tenant provisioning
-- **FR3.3**: Support tenant graph creation and deletion
+- **FR3.3**: Support unified SmartGraph creation/deletion and tenant partition provisioning/removal
 - **FR3.4**: Validate smartgraph disjoint properties
 - **FR3.5**: Implement time travel blueprint graph model with temporal observations as vertices
 - **FR3.6**: Create satellite graph for device taxonomy with global replication
