@@ -28,7 +28,7 @@ from arango.exceptions import (
 # Import project modules
 from src.config.centralized_credentials import CredentialsManager
 from src.config.config_management import get_config, NamingConvention
-from src.config.tenant_config import TenantConfig, TenantNamingConvention, SmartGraphDefinition, create_tenant_config
+from src.config.tenant_config import TenantConfig, TenantNamingConvention, create_tenant_config
 from src.ttl.ttl_constants import TTLConstants, TTLMessages, DEFAULT_TTL_DAYS
 from src.data_generation.asset_generator import AssetGenerator
 from src.database.database_deployment import DatabaseDeployment
@@ -235,11 +235,12 @@ class TenantAdditionManager:
             
             logger.info(f"   [TOTAL] Loaded {total_loaded} documents for tenant {tenant_config.tenant_id}")
             
-            # Create SmartGraph for tenant
-            if self.cluster_manager.create_tenant_smartgraph(tenant_config):
-                logger.info(f"   [GRAPH] SmartGraph created for tenant")
+            # Tenants are partitions of the unified SmartGraph (FR3.1): no
+            # per-tenant graph is created, only the shared one is checked
+            if self.cluster_manager.verify_tenant_smartgraph_partition(tenant_config):
+                logger.info(f"   [GRAPH] Tenant partitioned in unified SmartGraph")
             else:
-                logger.warning(f"SmartGraph creation failed")
+                logger.warning(f"Unified SmartGraph check failed for tenant")
             
             return True
             
@@ -288,7 +289,7 @@ class TenantAdditionManager:
             logger.info(f"\n[SUCCESS] Tenant '{tenant_name}' added successfully!")
             logger.info(f"   Tenant ID: {tenant_config.tenant_id}")
             logger.info(f"   Scale factor: {tenant_config.scale_factor}")
-            logger.info(f"   SmartGraph: tenant_{tenant_config.tenant_id}_network_assets")
+            logger.info(f"   SmartGraph: {TenantNamingConvention(tenant_config.tenant_id).smartgraph_name} (partition tenantId={tenant_config.tenant_id})")
             
             return True, tenant_config
             
