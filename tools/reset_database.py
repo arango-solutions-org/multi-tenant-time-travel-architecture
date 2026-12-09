@@ -11,7 +11,9 @@ Usage:
 """
 
 import sys
+
 from demos.automated_demo_walkthrough import AutomatedDemoWalkthrough
+
 
 def main():
     """Reset the database to clean state."""
@@ -21,15 +23,15 @@ def main():
     print("This will clear all existing tenant data and graphs")
     print("to ensure a clean start for the demo.")
     print()
-    
+
     response = input("Are you sure you want to reset the database? (y/N): ")
     if response.lower() not in ['y', 'yes']:
         print("Reset cancelled.")
         return 0
-    
+
     print("\nStarting database reset...")
     demo = AutomatedDemoWalkthrough(interactive=False)
-    
+
     if demo.reset_database():
         print("\n" + "=" * 60)
         print("DATABASE RESET COMPLETE")

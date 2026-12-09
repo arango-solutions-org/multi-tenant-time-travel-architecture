@@ -9,11 +9,10 @@ Provides common utilities to eliminate duplicate code patterns:
 """
 
 import logging
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Dict, List, Optional
+
 from arango import ArangoClient
 from arango.database import StandardDatabase
-from pathlib import Path
-import json
 
 from src.config.centralized_credentials import CredentialsManager, get_collection_name
 
@@ -36,20 +35,20 @@ class DatabaseMixin:
                 super().__init__()
                 # Your initialization code
     """
-    
+
     def __init__(self, environment: str = "production"):
         self.environment = environment
         self.creds = CredentialsManager.get_database_credentials(environment)
         self._client: Optional[ArangoClient] = None
         self._database: Optional[StandardDatabase] = None
-    
+
     @property
     def client(self) -> ArangoClient:
         """Get ArangoDB client with lazy initialization."""
         if self._client is None:
             self._client = ArangoClient(hosts=self.creds.endpoint)
         return self._client
-    
+
     @property
     def database(self) -> StandardDatabase:
         """Get database connection with lazy initialization."""
@@ -59,7 +58,7 @@ class DatabaseMixin:
                 **CredentialsManager.get_database_params(self.environment)
             )
         return self._database
-    
+
     def connect_to_database(self) -> bool:
         """Connect to database and test connection."""
         try:
@@ -68,7 +67,7 @@ class DatabaseMixin:
         except Exception as e:
             logger.error("Database connection failed: %s", e)
             return False
-    
+
     def execute_aql(self, query: str, bind_vars: Optional[Dict] = None) -> List[Dict]:
         """Execute AQL query and return results."""
         try:
@@ -76,7 +75,7 @@ class DatabaseMixin:
         except Exception as e:
             logger.error("Query failed: %s", e)
             return []
-    
+
     def get_collection(self, logical_name: str):
         """Get collection by logical name."""
         collection_name = get_collection_name(logical_name)
@@ -85,7 +84,7 @@ class DatabaseMixin:
 
 class QueryExecutor:
     """Common query execution functionality with optional query display."""
-    
+
     @staticmethod
     def execute_and_display_query(database, query: str, query_name: str, bind_vars: Dict = None, show_queries: bool = False) -> List[Dict]:
         """Execute a query and display it with results if show_queries is enabled."""
@@ -94,11 +93,11 @@ class QueryExecutor:
             logger.info(f"   AQL: {query}")
             if bind_vars:
                 logger.info(f"   Variables: {bind_vars}")
-        
+
         try:
             cursor = database.aql.execute(query, bind_vars=bind_vars)
             results = list(cursor)
-            
+
             if show_queries:
                 logger.info(f"   Results: {len(results)} documents returned")
                 if results and len(results) <= 3:
@@ -109,10 +108,10 @@ class QueryExecutor:
                         else:
                             logger.info(f"   Sample {i+1}: {result}")
                 elif results:
-                    logger.info(f"   (Large result set - showing count only)")
-            
+                    logger.info("   (Large result set - showing count only)")
+
             return results
-            
+
         except Exception as e:
             logger.error("Query '%s' failed: %s", query_name, e)
             return []
@@ -125,7 +124,7 @@ class DatabaseConnectionManager(DatabaseMixin):
     Extends DatabaseMixin with additional convenience methods for
     collection inspection and connection testing with verbose output.
     """
-    
+
     def connect_and_test(self) -> bool:
         """Connect to database and test connection with status output."""
         try:
@@ -137,12 +136,12 @@ class DatabaseConnectionManager(DatabaseMixin):
         except Exception as e:
             logger.error("Connection failed: %s", e)
             return False
-    
+
     def collection_exists(self, logical_name: str) -> bool:
         """Check if collection exists."""
         collection_name = get_collection_name(logical_name)
         return self.database.has_collection(collection_name)
-    
+
     def get_collection_count(self, logical_name: str) -> int:
         """Get document count for collection."""
         if self.collection_exists(logical_name):

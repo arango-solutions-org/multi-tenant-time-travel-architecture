@@ -165,7 +165,7 @@ def cmd_deploy(cfg: dict, jwt: str, model: str) -> None:
     status = service_info.get("status", "UNKNOWN")
     short_id = full_id.replace("arangodb-graph-rag-", "") if full_id else full_id
 
-    print(f"\nService deployed successfully!")
+    print("\nService deployed successfully!")
     print(f"  serviceId : {full_id}")
     print(f"  short ID  : {short_id}")
     print(f"  status    : {status}")

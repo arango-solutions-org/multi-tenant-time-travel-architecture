@@ -17,7 +17,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from arango import ArangoClient
 
@@ -502,7 +502,7 @@ def main() -> None:
     client = ArangoClient(hosts=creds.endpoint)
     db = client.db(creds.database_name, username=creds.username, password=creds.password)
 
-    print(f"Installing visualizer assets")
+    print("Installing visualizer assets")
     print(f"  Database: {creds.database_name}")
     print(f"  Endpoint: {creds.endpoint}")
     print()

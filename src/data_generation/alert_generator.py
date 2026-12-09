@@ -10,24 +10,24 @@ Author: Scalable Multi-Tenant Temporal Graph Reference Implementation
 
 import json
 import random
-import uuid
 import sys
-from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Dict, List, Any, Tuple
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Tuple
 
 # Add project root to path for imports
 project_root = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(project_root))
 
-from src.config.config_management import get_config, NamingConvention
-from src.ttl.ttl_constants import TTLConstants, NEVER_EXPIRES
-from src.utils.alert_naming import alert_namer
-from src.config.generation_constants import GenerationConstants
-
 import logging
+
+from src.config.config_management import NamingConvention, get_config
+from src.config.generation_constants import GenerationConstants
+from src.ttl.ttl_constants import NEVER_EXPIRES, TTLConstants
+from src.utils.alert_naming import alert_namer
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 class AlertType(Enum):
     """Types of alerts that can be generated."""
     HARDWARE = "hardware"
-    SOFTWARE = "software" 
+    SOFTWARE = "software"
     SECURITY = "security"
     PERFORMANCE = "performance"
     CONNECTIVITY = "connectivity"
@@ -67,12 +67,12 @@ class AlertTemplate:
 
 class AlertGenerator:
     """Generate realistic alert data for multi-tenant temporal graph."""
-    
+
     def __init__(self, naming_convention: NamingConvention = NamingConvention.CAMEL_CASE):
         self.naming_convention = naming_convention
         self.app_config = get_config("production", naming_convention)
         self.base_timestamp = datetime.now()
-        
+
         # Alert templates for realistic data generation
         self.alert_templates = [
             # Device Hardware Alerts
@@ -84,7 +84,7 @@ class AlertGenerator:
                 ["device"]
             ),
             AlertTemplate(
-                AlertType.HARDWARE, 
+                AlertType.HARDWARE,
                 AlertSeverity.WARNING,
                 "Memory usage exceeded {threshold}%: {usage}%",
                 {"usage": 87.3, "threshold": 85.0, "total_gb": 16},
@@ -97,7 +97,7 @@ class AlertGenerator:
                 {"usage": 97.2, "threshold": 95.0, "partition": "/var/log"},
                 ["device"]
             ),
-            
+
             # Device Connectivity Alerts
             AlertTemplate(
                 AlertType.CONNECTIVITY,
@@ -113,7 +113,7 @@ class AlertGenerator:
                 {"latency": 250, "threshold": 100, "target": "gateway"},
                 ["device"]
             ),
-            
+
             # Device Performance Alerts
             AlertTemplate(
                 AlertType.PERFORMANCE,
@@ -122,7 +122,7 @@ class AlertGenerator:
                 {"cpu_usage": 92.1, "threshold": 90.0, "duration": 5},
                 ["device"]
             ),
-            
+
             # Device Security Alerts
             AlertTemplate(
                 AlertType.SECURITY,
@@ -131,7 +131,7 @@ class AlertGenerator:
                 {"attempts": 15, "source_ip": f"{GenerationConstants().IP_SUBNET_BASE}.1.200", "service": "ssh"},
                 ["device"]
             ),
-            
+
             # Software Application Alerts
             AlertTemplate(
                 AlertType.SOFTWARE,
@@ -147,7 +147,7 @@ class AlertGenerator:
                 {"service_name": "apache", "response_time": 2.3, "threshold": 1.0, "request_count": 1500},
                 ["software"]
             ),
-            
+
             # Software Performance Alerts
             AlertTemplate(
                 AlertType.PERFORMANCE,
@@ -163,7 +163,7 @@ class AlertGenerator:
                 {"memory_mb": 1280, "previous_mb": 950, "increase_percent": 34.7},
                 ["software"]
             ),
-            
+
             # Software Security Alerts
             AlertTemplate(
                 AlertType.SECURITY,
@@ -173,7 +173,7 @@ class AlertGenerator:
                 ["software"]
             ),
         ]
-        
+
     def generate_alert_data(self, tenant_data_dir: Path, active_ratio: float = 0.7) -> Tuple[List[Dict], List[Dict]]:
         """
         Generate alert data for a tenant.
@@ -188,10 +188,10 @@ class AlertGenerator:
         # Load existing proxy data to generate alerts from
         device_proxies = self._load_proxy_data(tenant_data_dir, "device_outs")
         software_proxies = self._load_proxy_data(tenant_data_dir, "software_outs")
-        
+
         alert_documents = []
         hasAlert_edges = []
-        
+
         # Generate alerts from devices (60% of alerts)
         device_alerts = int(len(device_proxies) * 0.8)  # 80% of devices have alerts
         for i in range(device_alerts):
@@ -199,17 +199,17 @@ class AlertGenerator:
             alert, edge = self._generate_alert_from_proxy(proxy, "device", active_ratio)
             alert_documents.append(alert)
             hasAlert_edges.append(edge)
-            
-        # Generate alerts from software (40% of alerts) 
+
+        # Generate alerts from software (40% of alerts)
         software_alerts = int(len(software_proxies) * 0.6)  # 60% of software have alerts
         for i in range(software_alerts):
             proxy = random.choice(software_proxies)
             alert, edge = self._generate_alert_from_proxy(proxy, "software", active_ratio)
             alert_documents.append(alert)
             hasAlert_edges.append(edge)
-            
+
         return alert_documents, hasAlert_edges
-    
+
     def _load_proxy_data(self, tenant_data_dir: Path, logical_name: str) -> List[Dict]:
         """Load proxy data from tenant directory, adding _id if missing."""
         try:
@@ -218,7 +218,7 @@ class AlertGenerator:
             file_path = tenant_data_dir / file_name
 
             if file_path.exists():
-                with open(file_path, 'r') as f:
+                with open(file_path) as f:
                     docs = json.load(f)
                 for doc in docs:
                     if "_id" not in doc and "_key" in doc:
@@ -230,35 +230,35 @@ class AlertGenerator:
         except Exception as e:
             logger.error(f"Failed to load proxy data: {e}")
             return []
-    
+
     def _generate_alert_from_proxy(self, proxy: Dict, source_type: str, active_ratio: float) -> Tuple[Dict, Dict]:
         """Generate an alert and hasAlert edge from a proxy entity."""
         # Select appropriate alert template
         applicable_templates = [t for t in self.alert_templates if source_type in t.source_types]
         template = random.choice(applicable_templates)
-        
+
         # Generate timestamps for alert lifecycle
         is_active = random.random() < active_ratio
         created_time = self._generate_alert_timestamp()
-        
+
         # Create alert document
         # Generate SmartGraph-compatible alert key with tenantId prefix
         alert_key = f"{proxy['tenantId']}:alert_{uuid.uuid4().hex[:8]}"
         alert_id = f"{self.app_config.get_collection_name('alerts')}/{alert_key}"
-        
+
         # Generate metadata with some randomization
         metadata = self._randomize_metadata(template.metadata_template, source_type)
         message = template.message_template.format(**metadata)
-        
+
         # Generate concise name for visualization using centralized utility
         proxy_name = proxy.get('name', 'Unknown')
         alert_name = alert_namer.generate_alert_name_from_template(
-            template.severity, 
-            template.alert_type, 
-            proxy_name, 
+            template.severity,
+            template.alert_type,
+            proxy_name,
             source_type
         )
-        
+
         alert_doc = {
             "_key": alert_key,
             "_id": alert_id,
@@ -272,7 +272,7 @@ class AlertGenerator:
             "expired": NEVER_EXPIRES if is_active else created_time + random.randint(300, 7200),  # Resolved 5min-2hrs later
             "metadata": metadata
         }
-        
+
         # Add TTL field for resolved alerts
         if not is_active:
             # Use demo TTL if available for shorter aging periods
@@ -281,7 +281,7 @@ class AlertGenerator:
             else:
                 # Production mode - 30 day TTL
                 alert_doc["ttlExpireAt"] = alert_doc["expired"] + (30 * 24 * 60 * 60)
-        
+
         # Create hasAlert edge (SmartGraph will auto-generate _key)
         hasAlert_edge = {
             # "_key": edge_key,  # REMOVED: Let SmartGraph auto-generate proper edge keys
@@ -292,13 +292,13 @@ class AlertGenerator:
             "created": created_time,
             "expired": NEVER_EXPIRES if is_active else alert_doc["expired"]
         }
-        
+
         # Add TTL field for resolved alert relationships
         if not is_active:
             hasAlert_edge["ttlExpireAt"] = alert_doc.get("ttlExpireAt")
-            
+
         return alert_doc, hasAlert_edge
-    
+
     def _generate_alert_timestamp(self) -> int:
         """Generate realistic alert timestamp (recent past)."""
         # Alerts within last 7 days, with bias toward more recent
@@ -307,7 +307,7 @@ class AlertGenerator:
             weights=[40, 25, 15, 10, 5, 3, 2],  # Bias toward recent alerts
             k=1
         )[0]
-        
+
         alert_time = self.base_timestamp - timedelta(days=days_ago)
         # Add random hours/minutes
         alert_time += timedelta(
@@ -315,31 +315,31 @@ class AlertGenerator:
             minutes=random.randint(0, 59),
             seconds=random.randint(0, 59)
         )
-        
+
         return int(alert_time.timestamp())
-    
+
     def _randomize_metadata(self, template_metadata: Dict[str, Any], source_type: str) -> Dict[str, Any]:
         """Add realistic randomization to alert metadata."""
         metadata = template_metadata.copy()
-        
+
         # Randomize numeric values by +/-20%
         for key, value in metadata.items():
             if isinstance(value, (int, float)) and key != "threshold":
-                # Add some realistic variation 
+                # Add some realistic variation
                 variation = random.uniform(0.8, 1.2)
                 if isinstance(value, int):
                     metadata[key] = int(value * variation)
                 else:
                     metadata[key] = round(value * variation, 1)
-        
+
         # Add source-specific metadata
         if source_type == "device":
             metadata["device_type"] = random.choice(["router", "switch", "server", "firewall"])
         elif source_type == "software":
             metadata["software_type"] = random.choice(["web_server", "database", "application", "service"])
-            
+
         return metadata
-    
+
     def save_alert_data(self, tenant_data_dir: Path, alert_documents: List[Dict], hasAlert_edges: List[Dict]):
         """Save alert data to tenant directory."""
         alert_file_name = self.app_config.get_file_name("alerts")
@@ -357,16 +357,16 @@ class AlertGenerator:
             json.dump(hasAlert_edges, f, indent=2)
 
         logger.info(f"   [ALERT] Saved {len(hasAlert_edges)} hasAlert edges to {hasAlert_file_name}")
-        
+
         # Print alert summary
         active_alerts = len([a for a in alert_documents if a["status"] == "active"])
         resolved_alerts = len(alert_documents) - active_alerts
-        
+
         severity_counts = {}
         for alert in alert_documents:
             severity = alert["severity"]
             severity_counts[severity] = severity_counts.get(severity, 0) + 1
-            
+
         logger.info(f"   [SUMMARY] {active_alerts} active, {resolved_alerts} resolved")
         logger.info(f"   [SUMMARY] Severity: {severity_counts}")
 

@@ -8,24 +8,23 @@ Simulates real-world configuration changes that:
 4. Maintain time travel query compatibility
 """
 
-import sys
+import datetime
 import json
 import logging
-import datetime
 import random
-from typing import Dict, List, Any, Optional, Tuple
-from pathlib import Path
+import sys
 from dataclasses import dataclass
-from arango import ArangoClient
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from src.config.config_management import NamingConvention, get_config
+from src.data_generation.data_generation_config import DataGenerationLimits, NetworkConfig
+from src.data_generation.data_generation_utils import RandomDataGenerator
 
 # Import project modules
-from src.database.database_utilities import DatabaseMixin, QueryExecutor
-from src.config.centralized_credentials import CredentialsManager
-from src.config.config_management import get_config, NamingConvention
+from src.database.database_utilities import DatabaseMixin
 from src.ttl.ttl_config import TTLManager, create_ttl_configuration
-from src.ttl.ttl_constants import TTLConstants, TTLMessages, TTLUtilities, NEVER_EXPIRES, DEFAULT_TTL_DAYS
-from src.data_generation.data_generation_utils import KeyGenerator, RandomDataGenerator
-from src.data_generation.data_generation_config import NetworkConfig, DataGenerationLimits
+from src.ttl.ttl_constants import DEFAULT_TTL_DAYS, NEVER_EXPIRES, TTLConstants
 
 logger = logging.getLogger(__name__)
 
@@ -45,33 +44,33 @@ class ConfigurationChange:
 
 class TransactionSimulator(DatabaseMixin):
     """Simulates realistic configuration change transactions."""
-    
+
     def __init__(self, naming_convention: NamingConvention = NamingConvention.CAMEL_CASE, show_queries: bool = False):
         super().__init__()  # Initialize DatabaseMixin
         self.naming_convention = naming_convention
         self.app_config = get_config("production", naming_convention)
         self.show_queries = show_queries
-        
+
         # TTL configuration - use camelCase only (snake_case support removed)
         self.ttl_config = create_ttl_configuration("simulator", expire_after_days=DEFAULT_TTL_DAYS)
         self.ttl_manager = TTLManager(self.ttl_config)
-        
+
         # Data generation utilities
         self.network_config = NetworkConfig()
         self.limits = DataGenerationLimits()
         self.random_gen = RandomDataGenerator(self.network_config, self.limits)
-        
+
         # Track simulated changes
         self.simulated_changes: List[ConfigurationChange] = []
-    
-    
+
+
     def find_current_configurations(self, entity_type: str, limit: int = 10) -> List[Dict[str, Any]]:
         """Find current configurations for simulation."""
         try:
             collection_name = self.app_config.get_collection_name(entity_type)
             if not collection_name:
                 return []
-            
+
             # Query for current configurations (expired = NEVER_EXPIRES)
             aql = f"""
             FOR doc IN {collection_name}
@@ -79,20 +78,20 @@ class TransactionSimulator(DatabaseMixin):
                 LIMIT {limit}
                 RETURN doc
             """
-            
+
             results = self.execute_aql(aql)
-            
+
             if self.show_queries:
                 logger.info(f"[QUERY] Find Current {entity_type.title()} Configurations")
                 logger.info(f"[AQL] {aql}")
                 logger.info(f"[RESULTS] Found {len(results)} current {entity_type} configurations")
-            
+
             return results
-            
+
         except Exception as e:
             logger.error(f"Failed to find current {entity_type} configurations: {str(e)}")
             return []
-    
+
     def simulate_device_configuration_change(self, current_device: Dict[str, Any]) -> Optional[ConfigurationChange]:
         """Simulate a realistic device configuration change."""
         try:
@@ -100,10 +99,10 @@ class TransactionSimulator(DatabaseMixin):
             new_config = current_device.copy()
             change_type = random.choice(["update", "patch", "major_update"])
             timestamp = datetime.datetime.now()
-            
+
             # Get simulation ranges from constants
             ranges = TTLConstants()
-            
+
             # Apply realistic changes based on type
             if change_type == "update":
                 # Minor configuration update
@@ -112,7 +111,7 @@ class TransactionSimulator(DatabaseMixin):
                     version_num = random.randint(ranges.DEVICE_VERSION_MINOR_MIN, ranges.DEVICE_VERSION_MINOR_MAX)
                     new_config["hostName"] = f"{base_name}-v{version_num}"
                 change_description = "Hostname update for maintenance"
-                
+
             elif change_type == "patch":
                 # Security patch or minor version update
                 if "version" in new_config:
@@ -121,7 +120,7 @@ class TransactionSimulator(DatabaseMixin):
                         version_parts[2] = str(int(version_parts[2]) + 1)
                         new_config["version"] = ".".join(version_parts)
                 change_description = "Security patch applied"
-                
+
             elif change_type == "major_update":
                 # Major configuration overhaul
                 if "hostName" in new_config:
@@ -132,17 +131,17 @@ class TransactionSimulator(DatabaseMixin):
                     minor = random.randint(0, 9)
                     new_config["version"] = f"{major}.{minor}.0"
                 change_description = "Major system upgrade"
-            
+
             # Update timestamps
             new_config["created"] = timestamp.timestamp()
             new_config["expired"] = NEVER_EXPIRES  # New current configuration
-            
+
             # Generate new key with proper SmartGraph format (avoiding conflicts)
             original_key = current_device["_key"]  # e.g., "ace9c0fd580b:device1-0"
-            
+
             if ":" in original_key:
                 tenant_id, entity_part = original_key.split(":", 1)  # Split on colon for SmartGraph keys
-                
+
                 # Extract base entity and find next available version number
                 if "-" in entity_part:
                     base_entity, version_str = entity_part.rsplit("-", 1)  # e.g., "device1", "0"
@@ -151,11 +150,11 @@ class TransactionSimulator(DatabaseMixin):
                         version_num = int(version_str)
                         max_attempts = 100  # Prevent infinite loops
                         attempts = 0
-                        
+
                         while attempts < max_attempts:
                             new_version = version_num + 1 + attempts
                             new_key = f"{tenant_id}:{base_entity}-{new_version}"
-                            
+
                             # Check if this key already exists in the database
                             if not self.database.collection(self.app_config.get_collection_name("devices")).has(new_key):
                                 break
@@ -164,22 +163,22 @@ class TransactionSimulator(DatabaseMixin):
                             # Fallback: use timestamp suffix if we can't find available version
                             unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                             new_key = f"{tenant_id}:{base_entity}_{unique_suffix}"
-                            
+
                     except ValueError:
                         # Fallback: use timestamp suffix
                         unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                         new_key = f"{tenant_id}:{entity_part}_{unique_suffix}"
                 else:
-                    # Fallback: use timestamp suffix  
+                    # Fallback: use timestamp suffix
                     unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                     new_key = f"{tenant_id}:{entity_part}_{unique_suffix}"
             else:
                 # Fallback for non-SmartGraph keys
                 unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                 new_key = f"{original_key}_{unique_suffix}"
-            
+
             new_config["_key"] = new_key
-            
+
             return ConfigurationChange(
                 entity_type="device",
                 entity_key=current_device["_key"],
@@ -190,34 +189,34 @@ class TransactionSimulator(DatabaseMixin):
                 timestamp=timestamp,
                 change_description=change_description
             )
-            
+
         except Exception as e:
             logger.error(f"Failed to simulate device configuration change: {str(e)}")
             return None
-    
+
     def simulate_software_configuration_change(self, current_software: Dict[str, Any]) -> Optional[ConfigurationChange]:
         """Simulate a realistic software configuration change."""
         try:
             new_config = current_software.copy()
             change_type = random.choice(["update", "patch", "major_update"])
             timestamp = datetime.datetime.now()
-            
+
             # Get simulation ranges from constants
             ranges = TTLConstants()
-            
+
             # Apply realistic changes
             if change_type == "update":
                 # Port or configuration update
                 if "portNumber" in new_config:
                     new_config["portNumber"] = random.randint(ranges.SOFTWARE_PORT_UPDATE_MIN, ranges.SOFTWARE_PORT_UPDATE_MAX)
                 change_description = "Port configuration update"
-                
+
             elif change_type == "patch":
                 # Enable/disable or minor setting change
                 if "isEnabled" in new_config:
                     new_config["isEnabled"] = not new_config["isEnabled"]
                 change_description = "Service enable/disable toggle"
-                
+
             elif change_type == "major_update":
                 # Complete software reconfiguration
                 if "portNumber" in new_config:
@@ -225,17 +224,17 @@ class TransactionSimulator(DatabaseMixin):
                 if "isEnabled" in new_config:
                     new_config["isEnabled"] = True
                 change_description = "Major software reconfiguration"
-            
+
             # Update timestamps
             new_config["created"] = timestamp.timestamp()
             new_config["expired"] = NEVER_EXPIRES  # New current configuration
-            
+
             # Generate new key with proper SmartGraph format (avoiding conflicts)
             original_key = current_software["_key"]  # e.g., "ace9c0fd580b:software1-0"
-            
+
             if ":" in original_key:
                 tenant_id, entity_part = original_key.split(":", 1)  # Split on colon for SmartGraph keys
-                
+
                 # Extract base entity and find next available version number
                 if "-" in entity_part:
                     base_entity, version_str = entity_part.rsplit("-", 1)  # e.g., "software1", "0"
@@ -244,11 +243,11 @@ class TransactionSimulator(DatabaseMixin):
                         version_num = int(version_str)
                         max_attempts = 100  # Prevent infinite loops
                         attempts = 0
-                        
+
                         while attempts < max_attempts:
                             new_version = version_num + 1 + attempts
                             new_key = f"{tenant_id}:{base_entity}-{new_version}"
-                            
+
                             # Check if this key already exists in the database
                             if not self.database.collection(self.app_config.get_collection_name("software")).has(new_key):
                                 break
@@ -257,22 +256,22 @@ class TransactionSimulator(DatabaseMixin):
                             # Fallback: use timestamp suffix if we can't find available version
                             unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                             new_key = f"{tenant_id}:{base_entity}_{unique_suffix}"
-                            
+
                     except ValueError:
                         # Fallback: use timestamp suffix
                         unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                         new_key = f"{tenant_id}:{entity_part}_{unique_suffix}"
                 else:
-                    # Fallback: use timestamp suffix  
+                    # Fallback: use timestamp suffix
                     unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                     new_key = f"{tenant_id}:{entity_part}_{unique_suffix}"
             else:
                 # Fallback for non-SmartGraph keys
                 unique_suffix = f"sim_{int(timestamp.timestamp())}_{timestamp.microsecond}"
                 new_key = f"{original_key}_{unique_suffix}"
-            
+
             new_config["_key"] = new_key
-            
+
             return ConfigurationChange(
                 entity_type="software",
                 entity_key=current_software["_key"],
@@ -283,11 +282,11 @@ class TransactionSimulator(DatabaseMixin):
                 timestamp=timestamp,
                 change_description=change_description
             )
-            
+
         except Exception as e:
             logger.error(f"Failed to simulate software configuration change: {str(e)}")
             return None
-    
+
     def execute_configuration_change(self, change: ConfigurationChange) -> bool:
         """Execute a configuration change transaction."""
         try:
@@ -295,93 +294,93 @@ class TransactionSimulator(DatabaseMixin):
             if not collection_name:
                 logger.error(f"No collection name found for entity type: {change.entity_type}")
                 return False
-            
+
             collection = self.database.collection(collection_name)
-            
+
             # Step 1: Update current configuration to historical (set expired timestamp and TTL)
             old_config = change.old_config.copy()
             expired_timestamp = change.timestamp.timestamp()
             old_config["expired"] = expired_timestamp  # For time travel queries
             old_config["ttlExpireAt"] = expired_timestamp + TTLConstants.DEMO_TTL_EXPIRE_SECONDS  # TTL deletion timestamp (5 minutes for demo)
-            
+
             collection.update(old_config)
             logger.info(f"   [HISTORICAL] Converted {change.entity_key} to historical (expired={old_config['expired']}, ttlExpireAt={old_config['ttlExpireAt']})")
-            
+
             # Step 2: Insert new current configuration (no TTL field for current configs)
             new_config = change.new_config.copy()
             # Ensure current configurations don't have ttlExpireAt field
             if "ttlExpireAt" in new_config:
                 del new_config["ttlExpireAt"]
-            
+
             try:
                 insert_result = collection.insert(new_config)
                 logger.info(f"   [CURRENT] Created new current config {new_config['_key']} (expired={NEVER_EXPIRES}, no TTL)")
-                    
+
             except Exception as insert_error:
                 logger.error(f"Failed to insert new config: {str(insert_error)}")
                 return False
-            
+
             # Output full vertex IDs for graph visualization
             old_vertex_id = f"{collection_name}/{change.entity_key}"
             new_vertex_id = f"{collection_name}/{new_config['_key']}"
             ttl_expire_minutes = TTLConstants.DEMO_TTL_EXPIRE_SECONDS // 60
-            
-            logger.info(f"\n   [GRAPH] GRAPH VISUALIZATION IDs:")
+
+            logger.info("\n   [GRAPH] GRAPH VISUALIZATION IDs:")
             logger.info(f"   [BEFORE] BEFORE (Historical): {old_vertex_id}")
             logger.info(f"      [TTL] Will be deleted by TTL in {ttl_expire_minutes} minutes")
             logger.info(f"   [AFTER] AFTER (Current): {new_vertex_id}")
-            logger.info(f"      [NEVER] Never expires (current configuration)")
-            logger.info(f"   [COPY] Copy these IDs to paste into Graph Visualizer:")
+            logger.info("      [NEVER] Never expires (current configuration)")
+            logger.info("   [COPY] Copy these IDs to paste into Graph Visualizer:")
             logger.info(f"      Historical: {old_vertex_id}")
             logger.info(f"      Current: {new_vertex_id}")
             logger.info("")
-            
+
             # Step 3: Update version edges if they exist
             self._update_version_edges(change)
-            
+
             self.simulated_changes.append(change)
             return True
-            
+
         except Exception as e:
             logger.error(f"Failed to execute configuration change: {str(e)}")
             return False
-    
+
     def _update_version_edges(self, change: ConfigurationChange):
         """Update version edges for the configuration change."""
         try:
             version_collection_name = self.app_config.get_collection_name("versions")
             if not version_collection_name:
-                logger.info(f"   [VERSION] No version collection found, skipping edge updates")
+                logger.info("   [VERSION] No version collection found, skipping edge updates")
                 return
-            
+
             version_collection = self.database.collection(version_collection_name)
-            
+
             # Find existing version edges that reference the old configuration
             aql_find_old_edges = f"""
             FOR edge IN {version_collection_name}
                 FILTER edge._to == "{change.old_config['_id']}" OR edge._from == "{change.old_config['_id']}"
                 RETURN edge
             """
-            
+
             cursor = self.database.aql.execute(aql_find_old_edges)
             existing_edges = list(cursor)
-            
+
             # Update existing edges to historical
             for edge in existing_edges:
                 edge["expired"] = change.timestamp.timestamp()
                 version_collection.update(edge)
-            
+
             logger.info(f"   [VERSION] Expired {len(existing_edges)} old version edges")
-            
+
             # For Software entities, create new hasVersion edges to maintain graph connectivity
             if change.entity_type == "software":
                 self._create_software_version_edges(change, version_collection)
             elif change.entity_type == "device":
                 self._create_device_version_edges(change, version_collection)
-            
+
         except Exception as e:
             logger.warning(f"Failed to update version edges: {str(e)}")
-    
+
     def _create_software_version_edges(self, change: ConfigurationChange, version_collection):
         """Create hasVersion edges for new Software configuration."""
         try:
@@ -391,35 +390,35 @@ class TransactionSimulator(DatabaseMixin):
             if len(key_parts) < 2:
                 logger.info(f"   [VERSION] Cannot parse entity key format: {old_key}")
                 return
-            
+
             tenant_id = key_parts[0]
             entity_base = key_parts[1]  # e.g., "software3-0"
-            
+
             # Remove the "-0" suffix to get the proxy base name
             if "-" in entity_base:
                 proxy_base = entity_base.split("-")[0]  # "software3"
             else:
                 proxy_base = entity_base
-            
+
             # Find the SoftwareProxyIn and SoftwareProxyOut keys (same key for both)
             proxy_in_key = f"{tenant_id}_{proxy_base}"
             proxy_out_key = f"{tenant_id}_{proxy_base}"
-            
+
             # Verify proxies exist
             proxy_in_collection = self.database.collection("SoftwareProxyIn")
             proxy_out_collection = self.database.collection("SoftwareProxyOut")
-            
+
             proxy_in_exists = proxy_in_collection.has(proxy_in_key)
             proxy_out_exists = proxy_out_collection.has(proxy_out_key)
-            
+
             if not proxy_in_exists or not proxy_out_exists:
                 logger.info(f"   [VERSION] Proxy vertices not found: ProxyIn={proxy_in_exists}, ProxyOut={proxy_out_exists}")
                 return
-            
+
             # Construct the full document ID (collection/key)
             collection_name = self.app_config.get_collection_name("software")
             new_software_id = f"{collection_name}/{change.new_config['_key']}"
-            
+
             # Create hasVersion edge from SoftwareProxyIn to new Software
             incoming_edge = {
                 "_key": f"version_in_{change.new_config['_key']}",
@@ -431,7 +430,7 @@ class TransactionSimulator(DatabaseMixin):
                 "expired": NEVER_EXPIRES,
                 "tenantId": change.new_config.get("tenantId", tenant_id)
             }
-            
+
             # Create hasVersion edge from new Software to SoftwareProxyOut
             outgoing_edge = {
                 "_key": f"version_out_{change.new_config['_key']}",
@@ -443,18 +442,18 @@ class TransactionSimulator(DatabaseMixin):
                 "expired": NEVER_EXPIRES,
                 "tenantId": change.new_config.get("tenantId", tenant_id)
             }
-            
+
             # Insert the new edges
             version_collection.insert(incoming_edge)
             version_collection.insert(outgoing_edge)
-            
-            logger.info(f"   [VERSION] Created hasVersion edges: ProxyIn->Software->ProxyOut")
+
+            logger.info("   [VERSION] Created hasVersion edges: ProxyIn->Software->ProxyOut")
             logger.info(f"            Incoming: {incoming_edge['_key']}")
             logger.info(f"            Outgoing: {outgoing_edge['_key']}")
-            
+
         except Exception as e:
             logger.info(f"   [VERSION] Failed to create software version edges: {str(e)}")
-    
+
     def _create_device_version_edges(self, change: ConfigurationChange, version_collection):
         """Create hasVersion edges for new Device configuration."""
         try:
@@ -464,35 +463,35 @@ class TransactionSimulator(DatabaseMixin):
             if len(key_parts) < 2:
                 logger.info(f"   [VERSION] Cannot parse entity key format: {old_key}")
                 return
-            
+
             tenant_id = key_parts[0]
             entity_base = key_parts[1]  # e.g., "device1-0"
-            
+
             # Remove the "-0" suffix to get the proxy base name
             if "-" in entity_base:
                 proxy_base = entity_base.split("-")[0]  # "device1"
             else:
                 proxy_base = entity_base
-            
+
             # Find the DeviceProxyIn and DeviceProxyOut keys (same key for both)
             proxy_in_key = f"{tenant_id}_{proxy_base}"
             proxy_out_key = f"{tenant_id}_{proxy_base}"
-            
+
             # Verify proxies exist
             proxy_in_collection = self.database.collection("DeviceProxyIn")
             proxy_out_collection = self.database.collection("DeviceProxyOut")
-            
+
             proxy_in_exists = proxy_in_collection.has(proxy_in_key)
             proxy_out_exists = proxy_out_collection.has(proxy_out_key)
-            
+
             if not proxy_in_exists or not proxy_out_exists:
                 logger.info(f"   [VERSION] Proxy vertices not found: ProxyIn={proxy_in_exists}, ProxyOut={proxy_out_exists}")
                 return
-            
+
             # Construct the full document ID (collection/key)
             collection_name = self.app_config.get_collection_name("devices")
             new_device_id = f"{collection_name}/{change.new_config['_key']}"
-            
+
             # Create hasVersion edge from DeviceProxyIn to new Device
             incoming_edge = {
                 "_key": f"version_in_{change.new_config['_key']}",
@@ -504,7 +503,7 @@ class TransactionSimulator(DatabaseMixin):
                 "expired": NEVER_EXPIRES,
                 "tenantId": change.new_config.get("tenantId", tenant_id)
             }
-            
+
             # Create hasVersion edge from new Device to DeviceProxyOut
             outgoing_edge = {
                 "_key": f"version_out_{change.new_config['_key']}",
@@ -516,23 +515,23 @@ class TransactionSimulator(DatabaseMixin):
                 "expired": NEVER_EXPIRES,
                 "tenantId": change.new_config.get("tenantId", tenant_id)
             }
-            
+
             # Insert the new edges
             version_collection.insert(incoming_edge)
             version_collection.insert(outgoing_edge)
-            
-            logger.info(f"   [VERSION] Created hasVersion edges: ProxyIn->Device->ProxyOut")
+
+            logger.info("   [VERSION] Created hasVersion edges: ProxyIn->Device->ProxyOut")
             logger.info(f"            Incoming: {incoming_edge['_key']}")
             logger.info(f"            Outgoing: {outgoing_edge['_key']}")
-            
+
         except Exception as e:
             logger.info(f"   [VERSION] Failed to create device version edges: {str(e)}")
-    
+
     def run_simulation_batch(self, device_count: int = 3, software_count: int = 3) -> Dict[str, Any]:
         """Run a batch of configuration change simulations."""
-        logger.info(f"\n[SIMULATION] Starting transaction simulation batch")
+        logger.info("\n[SIMULATION] Starting transaction simulation batch")
         logger.info(f"   Target: {device_count} device changes, {software_count} software changes")
-        
+
         results = {
             "timestamp": datetime.datetime.now().isoformat(),
             "device_changes": [],
@@ -541,11 +540,11 @@ class TransactionSimulator(DatabaseMixin):
             "success_count": 0,
             "error_count": 0
         }
-        
+
         # Simulate device changes
         current_devices = self.find_current_configurations("devices", device_count)
         logger.info(f"   Found {len(current_devices)} current device configurations")
-        
+
         for device in current_devices[:device_count]:
             change = self.simulate_device_configuration_change(device)
             if change and self.execute_configuration_change(change):
@@ -559,11 +558,11 @@ class TransactionSimulator(DatabaseMixin):
             else:
                 results["error_count"] += 1
             results["total_changes"] += 1
-        
+
         # Simulate software changes
         current_software = self.find_current_configurations("software", software_count)
         logger.info(f"   Found {len(current_software)} current software configurations")
-        
+
         for software in current_software[:software_count]:
             change = self.simulate_software_configuration_change(software)
             if change and self.execute_configuration_change(change):
@@ -577,23 +576,23 @@ class TransactionSimulator(DatabaseMixin):
             else:
                 results["error_count"] += 1
             results["total_changes"] += 1
-        
-        logger.info(f"\n[SIMULATION] Batch completed:")
+
+        logger.info("\n[SIMULATION] Batch completed:")
         logger.info(f"   Total changes: {results['total_changes']}")
         logger.info(f"   Successful: {results['success_count']}")
         logger.info(f"   Errors: {results['error_count']}")
-        
+
         return results
-    
+
     def simulate_device_configuration_changes(self, device_count: int = 3) -> List[ConfigurationChange]:
         """Simulate multiple device configuration changes."""
         try:
             logger.info(f"[SIMULATION] Starting {device_count} device configuration changes...")
             changes = []
-            
+
             # Find current device configurations
             current_devices = self.find_current_configurations("devices", device_count)
-            
+
             for device in current_devices:
                 change = self.simulate_device_configuration_change(device)
                 if change:
@@ -604,22 +603,22 @@ class TransactionSimulator(DatabaseMixin):
                         logger.error(f"Failed to execute change for {device['_key']}")
                 else:
                     logger.info(f"   [SKIP] No change generated for {device['_key']}")
-            
+
             return changes
-            
+
         except Exception as e:
             logger.error(f"Failed to simulate device configuration changes: {str(e)}")
             return []
-    
+
     def simulate_software_configuration_changes(self, software_count: int = 3) -> List[ConfigurationChange]:
         """Simulate multiple software configuration changes."""
         try:
             logger.info(f"[SIMULATION] Starting {software_count} software configuration changes...")
             changes = []
-            
+
             # Find current software configurations
             current_software = self.find_current_configurations("software", software_count)
-            
+
             for software in current_software:
                 change = self.simulate_software_configuration_change(software)
                 if change:
@@ -630,13 +629,13 @@ class TransactionSimulator(DatabaseMixin):
                         logger.error(f"Failed to execute change for {software['_key']}")
                 else:
                     logger.info(f"   [SKIP] No change generated for {software['_key']}")
-            
+
             return changes
-            
+
         except Exception as e:
             logger.error(f"Failed to simulate software configuration changes: {str(e)}")
             return []
-    
+
     def get_simulation_summary(self) -> Dict[str, Any]:
         """Get summary of all simulated changes."""
         return {
@@ -686,7 +685,7 @@ def main():
     logger.info(f"\n[RESULTS] Simulation results saved to: {results_path}")
 
     summary = simulator.get_simulation_summary()
-    logger.info(f"\n[SUMMARY] Transaction Simulation Summary:")
+    logger.info("\n[SUMMARY] Transaction Simulation Summary:")
     logger.info(f"   Total changes simulated: {summary['total_simulated_changes']}")
     logger.info(f"   Device changes: {summary['device_changes']}")
     logger.info(f"   Software changes: {summary['software_changes']}")
