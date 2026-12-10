@@ -51,7 +51,7 @@ That's it! The demo will guide you through everything with interactive pauses.
    - An Arango Oasis cluster endpoint
    - Credentials are in `.env` (see Configuration below)
 
-2. **Python 3.9+**
+2. **Python 3.10+**
    - Check: `python3 --version`
    - Install dependencies: `pip install -r requirements.txt`
 
