@@ -77,6 +77,94 @@ def create_disjoint_smartgraph(database, name: str, edge_definitions: List[Dict[
     return database.graph(name)
 
 
+def delete_unified_smartgraph(
+    database,
+    name: str = None,
+    drop_collections: bool = False,
+    ignore_missing: bool = True,
+) -> bool:
+    """
+    Delete the unified disjoint SmartGraph and verify removal (FR3.3).
+
+    Args:
+        database: Connected python-arango StandardDatabase instance.
+        name: Graph name (defaults to ``DatabaseConstants.UNIFIED_SMARTGRAPH_NAME``).
+        drop_collections: When True, also drop the graph's non-satellite collections
+            that no other graph uses. Satellite collections (the shared taxonomy)
+            are always kept.
+        ignore_missing: When True, return False if the graph does not exist; when
+            False, raise ValueError if missing.
+
+    Returns:
+        bool: True if the graph existed and was deleted, False if it was already
+        absent and ``ignore_missing`` is True.
+
+    Raises:
+        ValueError: if ``name`` is empty/whitespace, or the graph is missing and
+            ``ignore_missing`` is False.
+        RuntimeError: if the graph still exists after ``delete_graph`` returns.
+    """
+    if name is None:
+        name = DatabaseConstants().UNIFIED_SMARTGRAPH_NAME
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Graph name must be a non-empty string")
+    if database is None:
+        raise ValueError("Database connection is required to delete a SmartGraph")
+
+    if not database.has_graph(name):
+        if ignore_missing:
+            logger.info(f"[INFO] Unified SmartGraph '{name}' does not exist; nothing to delete")
+            return False
+        raise ValueError(f"Unified SmartGraph '{name}' does not exist")
+
+    # ArangoDB's own dropCollections also drops satellite collections that no other
+    # graph uses, which would take the shared taxonomy with it. So delete the graph
+    # alone, then drop only its non-satellite collections.
+    to_drop: List[str] = []
+    if drop_collections:
+        graph = database.graph(name)
+        props = {
+            coll: database.collection(coll).properties()
+            for coll in _graph_collections(graph)
+            if database.has_collection(coll)
+        }
+        # Satellites are recognised by their replication factor (graph properties do not
+        # list them). Collections that follow another's sharding (shard_like) go first:
+        # ArangoDB refuses to drop a prototype while other collections still follow it.
+        to_drop = sorted(
+            (coll for coll, p in props.items() if p.get("replication_factor") != "satellite"),
+            key=lambda coll: (props[coll].get("shard_like") is None, coll),
+        )
+
+    database.delete_graph(name, ignore_missing=ignore_missing, drop_collections=False)
+
+    if database.has_graph(name):
+        raise RuntimeError(f"Graph '{name}' still exists after delete_graph()")
+
+    if to_drop:
+        in_other_graphs = set()
+        for other in database.graphs():
+            in_other_graphs |= _graph_collections(database.graph(other["name"]))
+        for coll in to_drop:
+            if coll not in in_other_graphs and database.has_collection(coll):
+                database.delete_collection(coll)
+
+    logger.info(
+        f"[DONE] Deleted unified SmartGraph '{name}' (drop_collections={drop_collections})"
+    )
+    return True
+
+
+def _graph_collections(graph) -> set:
+    """Every edge and vertex collection a python-arango graph uses."""
+    collections = set(graph.vertex_collections())
+    for definition in graph.edge_definitions():
+        collections.add(definition["edge_collection"])
+        collections.update(definition["from_vertex_collections"])
+        collections.update(definition["to_vertex_collections"])
+    return collections
+
+
 class DatabaseDeployment:
     """Deploy multi-tenant temporal graph data to ArangoDB Oasis."""
 
@@ -552,6 +640,38 @@ class DatabaseDeployment:
 
         except Exception as e:
             logger.error(f"Error creating unified SmartGraph: {str(e)}")
+            return False
+
+    def delete_named_graphs(
+        self,
+        drop_collections: bool = False,
+        include_satellite: bool = False,
+    ) -> bool:
+        """Delete the unified SmartGraph (and optionally the taxonomy satellite graph) (FR3.3)."""
+        try:
+            smartgraph_name = DatabaseConstants().UNIFIED_SMARTGRAPH_NAME
+            delete_unified_smartgraph(
+                self.database,
+                name=smartgraph_name,
+                drop_collections=drop_collections,
+                ignore_missing=True,
+            )
+
+            if include_satellite:
+                satellite_graph_name = "taxonomy_satellite_graph"
+                if self.database.has_graph(satellite_graph_name):
+                    self.database.delete_graph(
+                        satellite_graph_name,
+                        ignore_missing=True,
+                        drop_collections=drop_collections,
+                    )
+                    logger.info(
+                        f"   [DONE] Deleted satellite graph '{satellite_graph_name}' "
+                        f"(drop_collections={drop_collections})"
+                    )
+            return True
+        except Exception as e:
+            logger.error(f"Error deleting named graphs: {str(e)}")
             return False
 
     def verify_deployment(self) -> bool:

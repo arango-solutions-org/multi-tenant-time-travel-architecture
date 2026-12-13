@@ -72,7 +72,49 @@ except ImportError:
 
 # Import our tenant configuration and centralized credentials
 from src.config.centralized_credentials import CredentialsManager
+from src.config.config_management import CollectionConfiguration, NamingConvention
+from src.config.generation_constants import DatabaseConstants
 from src.config.tenant_config import TenantConfig, TenantNamingConvention
+from src.database.database_deployment import delete_unified_smartgraph
+
+# Satellite collections hold shared cross-tenant taxonomy metadata and MUST NEVER
+# be purged during per-tenant deletion.
+SATELLITE_COLLECTION_KEYS = ("classes", "subclass_of")
+
+
+def get_tenant_scoped_collections(
+    naming_convention: NamingConvention = NamingConvention.CAMEL_CASE,
+) -> List[str]:
+    """
+    Return tenant-scoped collection names in safe deletion order (edges before vertices).
+
+    Excludes shared satellite taxonomy collections (Class, subClassOf).
+    """
+    cfg = CollectionConfiguration.get_config(naming_convention)
+    edge_names = [
+        name for key, name in cfg.edge_collections.items()
+        if key not in SATELLITE_COLLECTION_KEYS
+    ]
+    vertex_names = [
+        name for key, name in cfg.vertex_collections.items()
+        if key not in SATELLITE_COLLECTION_KEYS
+    ]
+    return edge_names + vertex_names
+
+
+def _existing_collections(database, candidate_names: List[str]) -> List[str]:
+    """
+    Filter candidate collection names to those present in ``database``.
+
+    Snapshots ``database.collections()`` in a single round-trip when available
+    (avoiding N sequential ``has_collection()`` network calls over remote HTTPS),
+    falling back to ``has_collection()`` for minimal mocks.
+    """
+    collections_fn = getattr(database, "collections", None)
+    if callable(collections_fn):
+        present = {c["name"] for c in collections_fn() if isinstance(c, dict) and "name" in c}
+        return [name for name in candidate_names if name in present]
+    return [name for name in candidate_names if database.has_collection(name)]
 
 
 class OasisClusterManager:
@@ -266,6 +308,123 @@ class OasisClusterManager:
         except Exception as e:
             logger.error(f"Failed to verify SmartGraph '{graph_name}': {e}")
             return False
+
+    def delete_unified_smartgraph(
+        self,
+        drop_collections: bool = False,
+        ignore_missing: bool = True,
+    ) -> bool:
+        """Delete the shared unified SmartGraph (FR3.3)."""
+        if not self.database:
+            logger.error("No database connection")
+            return False
+        return delete_unified_smartgraph(
+            self.database,
+            name=DatabaseConstants().UNIFIED_SMARTGRAPH_NAME,
+            drop_collections=drop_collections,
+            ignore_missing=ignore_missing,
+        )
+
+    def count_tenant_documents(
+        self,
+        tenant_id: str,
+        naming_convention: NamingConvention = NamingConvention.CAMEL_CASE,
+    ) -> Dict[str, int]:
+        """
+        Count documents belonging to ``tenant_id`` across present tenant-scoped collections.
+
+        Uses one ``collections()`` snapshot and a single batched AQL query with LET
+        subqueries so remote HTTPS deployments do not pay N sequential round-trips.
+        """
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        if not self.database:
+            raise RuntimeError("No database connection")
+
+        candidates = get_tenant_scoped_collections(naming_convention)
+        present = _existing_collections(self.database, candidates)
+        if not present:
+            return {}
+
+        let_clauses = []
+        return_entries = []
+        bind_vars: Dict[str, Any] = {"tenant_id": tenant_id}
+        for idx, coll_name in enumerate(present):
+            alias = f"c{idx}"
+            bind_key = f"@col_{idx}"
+            bind_vars[bind_key] = coll_name
+            let_clauses.append(
+                f"LET {alias} = LENGTH(FOR d IN @{bind_key} FILTER d.tenantId == @tenant_id RETURN 1)"
+            )
+            return_entries.append(f'"{coll_name}": {alias}')
+
+        query = "\n".join(let_clauses) + "\nRETURN {" + ", ".join(return_entries) + "}"
+        rows = list(self.database.aql.execute(query, bind_vars=bind_vars))
+        return rows[0] if rows else {name: 0 for name in present}
+
+    def delete_tenant_data(
+        self,
+        tenant_id: str,
+        naming_convention: NamingConvention = NamingConvention.CAMEL_CASE,
+        dry_run: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Remove all documents for ``tenant_id`` across shared tenant-scoped collections (FR3.3, FR4.4).
+
+        Deletes edge collections before vertex collections and never touches shared
+        satellite taxonomy collections (Class, subClassOf). When ``dry_run`` is True,
+        reports counts via a single batched AQL query without modifying the database.
+        """
+        if not isinstance(tenant_id, str) or not tenant_id.strip():
+            raise ValueError("tenant_id must be a non-empty string")
+        if not self.database:
+            raise RuntimeError("No database connection")
+
+        if dry_run:
+            counts = self.count_tenant_documents(tenant_id, naming_convention=naming_convention)
+            total = sum(counts.values())
+            logger.info(
+                f"[DRY-RUN] Tenant '{tenant_id}' has {total} documents across "
+                f"{len(counts)} collections"
+            )
+            return {
+                "tenant_id": tenant_id,
+                "dry_run": True,
+                "deleted_by_collection": counts,
+                "total_deleted": total,
+            }
+
+        candidates = get_tenant_scoped_collections(naming_convention)
+        present = _existing_collections(self.database, candidates)
+        deleted_by_collection: Dict[str, int] = {}
+
+        for coll_name in present:
+            query = (
+                "FOR doc IN @@collection "
+                "FILTER doc.tenantId == @tenant_id "
+                "REMOVE doc IN @@collection "
+                "RETURN 1"
+            )
+            cursor = self.database.aql.execute(
+                query,
+                bind_vars={"@collection": coll_name, "tenant_id": tenant_id},
+            )
+            removed = len(list(cursor))
+            deleted_by_collection[coll_name] = removed
+            if removed:
+                logger.info(f"   [DELETE] {coll_name}: removed {removed} documents for tenant '{tenant_id}'")
+
+        total_deleted = sum(deleted_by_collection.values())
+        logger.info(
+            f"[DONE] Removed {total_deleted} documents for tenant '{tenant_id}' "
+            f"across {len(present)} collections"
+        )
+        return {
+            "tenant_id": tenant_id,
+            "dry_run": False,
+            "deleted_by_collection": deleted_by_collection,
+            "total_deleted": total_deleted,
+        }
 
     def create_indexes(self, tenant_config: TenantConfig) -> bool:
         """
