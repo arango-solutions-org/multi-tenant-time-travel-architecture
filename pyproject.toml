@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Scalable Multi-Tenant Temporal Graph Reference Implementation with ArangoDB"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     {name = "Arthur Keen"},
 ]
@@ -23,7 +23,7 @@ dev = [
 
 [tool.ruff]
 line-length = 120
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = [

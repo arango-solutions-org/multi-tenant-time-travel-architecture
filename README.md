@@ -23,7 +23,7 @@ make demo
 
 That's it. The interactive walkthrough guides you through everything with pauses for observation. Press Enter to advance.
 
-> **Requires**: Python 3.9+, an [Arango Oasis](https://cloud.arangodb.com/) cluster (Enterprise Edition required for SmartGraphs), and a modern browser for the Arango Web UI.
+> **Requires**: Python 3.10+, an [Arango Oasis](https://cloud.arangodb.com/) cluster (Enterprise Edition required for SmartGraphs), and a modern browser for the Arango Web UI.
 
 See [DEMO_QUICK_START.md](DEMO_QUICK_START.md) for a one-page presenter cheat sheet, or [docs/PRESENTER_GUIDE.md](docs/PRESENTER_GUIDE.md) for a detailed handoff guide.
 
