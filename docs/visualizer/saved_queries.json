@@ -95,5 +95,38 @@
     "description": "Document counts for all graph collections, broken down by tenant",
     "queryText": "LET devicesByTenant = (FOR d IN Device COLLECT t = d.tenantId WITH COUNT INTO c RETURN {tenant: t, count: c})\nLET softwareByTenant = (FOR s IN Software COLLECT t = s.tenantId WITH COUNT INTO c RETURN {tenant: t, count: c})\nLET locationsByTenant = (FOR l IN Location COLLECT t = l.tenantId WITH COUNT INTO c RETURN {tenant: t, count: c})\nRETURN {\n  totalDevices: SUM(devicesByTenant[*].count),\n  totalSoftware: SUM(softwareByTenant[*].count),\n  totalLocations: SUM(locationsByTenant[*].count),\n  devicesByTenant: devicesByTenant,\n  softwareByTenant: softwareByTenant,\n  locationsByTenant: locationsByTenant\n}",
     "bindVariables": {}
+  },
+  {
+    "_key": "alert_realtime_status",
+    "title": "Alert Monitoring: Real-Time Status",
+    "name": "Alert Monitoring: Real-Time Status",
+    "description": "Real-time alert counts by status, severity, and type plus newest active alerts for a tenant",
+    "queryText": "LET matching = (\n  FOR a IN Alert\n    FILTER a.tenantId == @tenantId\n    RETURN a\n)\nLET byStatus = (\n  FOR a IN matching\n    COLLECT s = (a.status != null ? a.status : \"unknown\") WITH COUNT INTO c\n    RETURN { key: s, count: c }\n)\nLET bySeverity = (\n  FOR a IN matching\n    COLLECT sev = (a.severity != null ? a.severity : \"unknown\") WITH COUNT INTO c\n    RETURN { key: sev, count: c }\n)\nLET byType = (\n  FOR a IN matching\n    COLLECT t = (a.alertType != null ? a.alertType : \"unknown\") WITH COUNT INTO c\n    RETURN { key: t, count: c }\n)\nLET recentActive = (\n  FOR a IN matching\n    FILTER a.status == \"active\"\n    SORT a.created DESC\n    LIMIT @recentLimit\n    RETURN {\n      key: a._key,\n      name: a.name,\n      alertType: a.alertType,\n      severity: a.severity,\n      message: a.message,\n      created: a.created\n    }\n)\nRETURN {\n  tenantId: @tenantId,\n  totalAlerts: LENGTH(matching),\n  byStatus: ZIP(byStatus[*].key, byStatus[*].count),\n  bySeverity: ZIP(bySeverity[*].key, bySeverity[*].count),\n  byType: ZIP(byType[*].key, byType[*].count),\n  recentActive: recentActive\n}",
+    "bindVariables": {
+      "tenantId": "1b45406a99d9",
+      "recentLimit": 10
+    }
+  },
+  {
+    "_key": "alert_trending",
+    "title": "Alert Monitoring: Time-Bucketed Trending",
+    "name": "Alert Monitoring: Time-Bucketed Trending",
+    "description": "Aggregate alerts into time buckets showing status, severity, and alert-type trends",
+    "queryText": "FOR a IN Alert\n  FILTER a.tenantId == @tenantId\n  FILTER a.created != null\n  LET bucketStart = FLOOR(a.created / @bucketSeconds) * @bucketSeconds\n  COLLECT bucket = bucketStart INTO items\n  SORT bucket ASC\n  LET alerts = items[*].a\n  LET typeCounts = (\n    FOR x IN alerts\n      COLLECT t = (x.alertType != null ? x.alertType : \"unknown\") WITH COUNT INTO c\n      RETURN { t: t, c: c }\n  )\n  RETURN {\n    bucketStart: bucket,\n    bucketEnd: bucket + @bucketSeconds,\n    total: LENGTH(alerts),\n    active: LENGTH(FOR x IN alerts FILTER x.status == \"active\" RETURN 1),\n    acknowledged: LENGTH(FOR x IN alerts FILTER x.status == \"acknowledged\" RETURN 1),\n    resolved: LENGTH(FOR x IN alerts FILTER x.status == \"resolved\" RETURN 1),\n    bySeverity: {\n      critical: LENGTH(FOR x IN alerts FILTER x.severity == \"critical\" RETURN 1),\n      warning: LENGTH(FOR x IN alerts FILTER x.severity == \"warning\" RETURN 1),\n      info: LENGTH(FOR x IN alerts FILTER x.severity == \"info\" RETURN 1)\n    },\n    byType: ZIP(typeCounts[*].t, typeCounts[*].c)\n  }",
+    "bindVariables": {
+      "tenantId": "1b45406a99d9",
+      "bucketSeconds": 3600
+    }
+  },
+  {
+    "_key": "alert_correlation_full",
+    "title": "Alert Correlation: Devices, Software, and Locations",
+    "name": "Alert Correlation: Devices, Software, and Locations",
+    "description": "Correlate tenant alerts across source devices, hosted software, host devices, and physical locations",
+    "queryText": "WITH Alert, DeviceProxyOut, SoftwareProxyOut, Software, SoftwareProxyIn, Location\nFOR alert IN Alert\n  FILTER alert.tenantId == @tenantId\n  SORT alert.created DESC\n  LIMIT @limit\n  FOR source, edge IN 1..1 INBOUND alert hasAlert\n    FILTER edge.tenantId == @tenantId\n    LET isDevice = IS_SAME_COLLECTION(\"DeviceProxyOut\", source)\n    LET hostDevices = isDevice\n      ? [source]\n      : (\n          FOR dev IN 3..3 INBOUND source hasVersion, hasDeviceSoftware\n            OPTIONS { order: \"bfs\", uniqueVertices: \"global\" }\n            FILTER IS_SAME_COLLECTION(\"DeviceProxyOut\", dev)\n            FILTER dev.tenantId == @tenantId\n            RETURN DISTINCT dev\n        )\n    LET locations = (\n      FOR dev IN hostDevices\n        FOR loc IN 1..1 OUTBOUND dev hasLocation\n          FILTER loc.tenantId == @tenantId\n          RETURN DISTINCT { id: loc._id, name: loc.name, address: loc.streetAddress }\n    )\n    LET relatedSoftware = isDevice\n      ? (\n          FOR sw IN 1..1 OUTBOUND source hasDeviceSoftware\n            FILTER sw.tenantId == @tenantId\n            RETURN DISTINCT { id: sw._id, name: sw.name, type: sw.type, version: sw.version }\n        )\n      : [ { id: source._id, name: source.name, type: source.type, version: source.version } ]\n    RETURN {\n      alertName: alert.name,\n      alertType: alert.alertType,\n      severity: alert.severity,\n      status: alert.status,\n      created: alert.created,\n      sourceType: isDevice ? \"device\" : \"software\",\n      sourceName: source.name,\n      devices: (FOR dev IN hostDevices RETURN { id: dev._id, name: dev.name, type: dev.type }),\n      software: relatedSoftware,\n      locations: locations\n    }",
+    "bindVariables": {
+      "tenantId": "1b45406a99d9",
+      "limit": 100
+    }
   }
 ]

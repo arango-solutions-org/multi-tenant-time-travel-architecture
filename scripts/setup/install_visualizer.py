@@ -361,6 +361,23 @@ FOR conn IN hasConnection
         )
         count += 1
 
+        _upsert_graph_query(
+            queries_col, vp_q_col, vp_id, graph_name,
+            "Active Alerts & Impacted Assets",
+            "Show tenant alerts correlated with source devices, software, and locations",
+            f"""{with_clause}
+FOR alert IN Alert
+  FILTER alert.tenantId == @tenantId
+  FILTER @status == "" OR alert.status == @status
+  LIMIT 50
+  FOR v, e, p IN 1..2 ANY alert hasAlert, hasLocation, hasDeviceSoftware
+    OPTIONS {{order: "bfs", uniqueVertices: "global"}}
+    LIMIT 200
+    RETURN p""",
+            {"tenantId": sample_tenant, "status": "active"}, ts,
+        )
+        count += 1
+
     elif graph_name == "taxonomy_satellite_graph":
         _upsert_graph_query(
             queries_col, vp_q_col, vp_id, graph_name,

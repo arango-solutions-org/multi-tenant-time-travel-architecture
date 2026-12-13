@@ -36,18 +36,26 @@ logger = logging.getLogger(__name__)
 class AlertSimulator:
     """Simulate real-time alert generation and lifecycle management."""
 
-    def __init__(self, naming_convention: NamingConvention = NamingConvention.CAMEL_CASE):
+    def __init__(
+        self,
+        naming_convention: NamingConvention = NamingConvention.CAMEL_CASE,
+        database: Any = None,
+    ):
         self.naming_convention = naming_convention
         self.app_config = get_config("production", naming_convention)
 
-        # Database connection
-        creds = CredentialsManager.get_database_credentials()
-        self.client = ArangoClient(hosts=creds.endpoint)
-        self.database = self.client.db(
-            creds.database_name,
-            username=creds.username,
-            password=creds.password
-        )
+        if database is not None:
+            self.client = None
+            self.database = database
+        else:
+            # Database connection
+            creds = CredentialsManager.get_database_credentials()
+            self.client = ArangoClient(hosts=creds.endpoint)
+            self.database = self.client.db(
+                creds.database_name,
+                username=creds.username,
+                password=creds.password
+            )
 
         # Collection references
         self.alerts_collection = self.database.collection(self.app_config.get_collection_name("alerts"))
@@ -320,6 +328,256 @@ class AlertSimulator:
             summary["by_type"][alert_type] = summary["by_type"].get(alert_type, 0) + 1
 
         return summary
+
+    def get_alert_status(
+        self,
+        tenant_id: Optional[str] = None,
+        status: Optional[str] = None,
+        severity: Optional[str] = None,
+        recent_limit: int = 10,
+    ) -> Dict[str, Any]:
+        """Query real-time alert status and breakdowns via AQL."""
+        if recent_limit <= 0:
+            raise ValueError(f"recent_limit must be positive, got {recent_limit}")
+
+        alert_coll = self.app_config.get_collection_name("alerts")
+        query = f"""
+        LET matching = (
+            FOR a IN {alert_coll}
+                FILTER (@tenant_id == null OR a.tenantId == @tenant_id)
+                FILTER (@status == null OR a.status == @status)
+                FILTER (@severity == null OR a.severity == @severity)
+                RETURN a
+        )
+        LET byStatus = (
+            FOR a IN matching
+                COLLECT s = (a.status != null ? a.status : "unknown") WITH COUNT INTO c
+                RETURN {{ key: s, count: c }}
+        )
+        LET bySeverity = (
+            FOR a IN matching
+                COLLECT sev = (a.severity != null ? a.severity : "unknown") WITH COUNT INTO c
+                RETURN {{ key: sev, count: c }}
+        )
+        LET byType = (
+            FOR a IN matching
+                COLLECT t = (a.alertType != null ? a.alertType : "unknown") WITH COUNT INTO c
+                RETURN {{ key: t, count: c }}
+        )
+        LET recentActive = (
+            FOR a IN matching
+                FILTER a.status == "active"
+                SORT a.created DESC
+                LIMIT @recent_limit
+                RETURN {{
+                    key: a._key,
+                    id: a._id,
+                    tenantId: a.tenantId,
+                    name: a.name,
+                    alertType: a.alertType,
+                    severity: a.severity,
+                    status: a.status,
+                    message: a.message,
+                    created: a.created
+                }}
+        )
+        RETURN {{
+            total_alerts: LENGTH(matching),
+            by_status: ZIP(byStatus[*].key, byStatus[*].count),
+            by_severity: ZIP(bySeverity[*].key, bySeverity[*].count),
+            by_type: ZIP(byType[*].key, byType[*].count),
+            recent_active: recentActive
+        }}
+        """
+        bind_vars = {
+            "tenant_id": tenant_id,
+            "status": status,
+            "severity": severity,
+            "recent_limit": recent_limit,
+        }
+        rows = list(self.database.aql.execute(query, bind_vars=bind_vars))
+        raw = rows[0] if rows else {}
+        by_status = raw.get("by_status") or {}
+        by_severity_raw = raw.get("by_severity") or {}
+        by_type = raw.get("by_type") or {}
+
+        return {
+            "tenant_id": tenant_id,
+            "total_alerts": raw.get("total_alerts", 0),
+            "active": by_status.get("active", 0),
+            "acknowledged": by_status.get("acknowledged", 0),
+            "resolved": by_status.get("resolved", 0),
+            "by_status": by_status,
+            "by_severity": {
+                "critical": by_severity_raw.get("critical", 0),
+                "warning": by_severity_raw.get("warning", 0),
+                "info": by_severity_raw.get("info", 0),
+            },
+            "by_type": by_type,
+            "recent_active": raw.get("recent_active") or [],
+        }
+
+    def get_alert_trends(
+        self,
+        tenant_id: Optional[str] = None,
+        bucket_seconds: int = 3600,
+        window_seconds: Optional[int] = None,
+        reference_time: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Aggregate alert counts into chronological time buckets for trend analysis."""
+        if bucket_seconds <= 0:
+            raise ValueError(f"bucket_seconds must be positive, got {bucket_seconds}")
+        if window_seconds is not None and window_seconds <= 0:
+            raise ValueError(f"window_seconds must be positive, got {window_seconds}")
+
+        since: Optional[int] = None
+        if window_seconds is not None:
+            now_ts = int(reference_time if reference_time is not None else time.time())
+            since = now_ts - window_seconds
+
+        alert_coll = self.app_config.get_collection_name("alerts")
+        query = f"""
+        FOR a IN {alert_coll}
+            FILTER (@tenant_id == null OR a.tenantId == @tenant_id)
+            FILTER (@since == null OR a.created >= @since)
+            FILTER a.created != null
+            LET bucketStart = FLOOR(a.created / @bucket_seconds) * @bucket_seconds
+            COLLECT bucket = bucketStart INTO items
+            SORT bucket ASC
+            LET alerts = items[*].a
+            LET typeCounts = (
+                FOR x IN alerts
+                    COLLECT t = (x.alertType != null ? x.alertType : "unknown") WITH COUNT INTO c
+                    RETURN {{ t: t, c: c }}
+            )
+            RETURN {{
+                bucket_start: bucket,
+                bucket_end: bucket + @bucket_seconds,
+                total: LENGTH(alerts),
+                active: LENGTH(FOR x IN alerts FILTER x.status == "active" RETURN 1),
+                acknowledged: LENGTH(FOR x IN alerts FILTER x.status == "acknowledged" RETURN 1),
+                resolved: LENGTH(FOR x IN alerts FILTER x.status == "resolved" RETURN 1),
+                by_severity: {{
+                    critical: LENGTH(FOR x IN alerts FILTER x.severity == "critical" RETURN 1),
+                    warning: LENGTH(FOR x IN alerts FILTER x.severity == "warning" RETURN 1),
+                    info: LENGTH(FOR x IN alerts FILTER x.severity == "info" RETURN 1)
+                }},
+                by_type: ZIP(typeCounts[*].t, typeCounts[*].c)
+            }}
+        """
+        bind_vars = {
+            "tenant_id": tenant_id,
+            "since": since,
+            "bucket_seconds": bucket_seconds,
+        }
+        return list(self.database.aql.execute(query, bind_vars=bind_vars))
+
+    def get_alert_correlations(
+        self,
+        tenant_id: str,
+        status: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Correlate alerts across source devices, software, host devices, and locations."""
+        if not tenant_id:
+            raise ValueError("tenant_id must be non-empty")
+        if limit <= 0:
+            raise ValueError(f"limit must be positive, got {limit}")
+
+        alert_coll = self.app_config.get_collection_name("alerts")
+        has_alert_coll = self.app_config.get_collection_name("has_alerts")
+        device_out_coll = self.app_config.get_collection_name("device_outs")
+        software_out_coll = self.app_config.get_collection_name("software_outs")
+        software_coll = self.app_config.get_collection_name("software")
+        software_in_coll = self.app_config.get_collection_name("software_ins")
+        location_coll = self.app_config.get_collection_name("locations")
+        has_location_coll = self.app_config.get_collection_name("has_locations")
+        has_dev_sw_coll = self.app_config.get_collection_name("has_device_software")
+        has_version_coll = self.app_config.get_collection_name("versions")
+
+        with_colls = ", ".join([
+            alert_coll,
+            device_out_coll,
+            software_out_coll,
+            software_coll,
+            software_in_coll,
+            location_coll,
+        ])
+        query = f"""
+        WITH {with_colls}
+        FOR alert IN {alert_coll}
+            FILTER alert.tenantId == @tenant_id
+            FILTER (@status == null OR alert.status == @status)
+            SORT alert.created DESC
+            LIMIT @limit
+            FOR source, edge IN 1..1 INBOUND alert {has_alert_coll}
+                FILTER edge.tenantId == @tenant_id
+                LET isDevice = IS_SAME_COLLECTION(@device_out_coll, source)
+                LET hostDevices = isDevice
+                    ? [source]
+                    : (
+                        FOR dev IN 3..3 INBOUND source {has_version_coll}, {has_dev_sw_coll}
+                            OPTIONS {{ order: "bfs", uniqueVertices: "global" }}
+                            FILTER IS_SAME_COLLECTION(@device_out_coll, dev)
+                            FILTER dev.tenantId == @tenant_id
+                            RETURN DISTINCT dev
+                    )
+                LET locations = (
+                    FOR dev IN hostDevices
+                        FOR loc IN 1..1 OUTBOUND dev {has_location_coll}
+                            FILTER loc.tenantId == @tenant_id
+                            RETURN DISTINCT {{
+                                id: loc._id,
+                                key: loc._key,
+                                name: loc.name,
+                                address: loc.streetAddress
+                            }}
+                )
+                LET relatedSoftware = isDevice
+                    ? (
+                        FOR sw IN 1..1 OUTBOUND source {has_dev_sw_coll}
+                            FILTER sw.tenantId == @tenant_id
+                            RETURN DISTINCT {{
+                                id: sw._id,
+                                name: sw.name,
+                                type: sw.type,
+                                version: sw.version
+                            }}
+                    )
+                    : [
+                        {{
+                            id: source._id,
+                            name: source.name,
+                            type: source.type,
+                            version: source.version
+                        }}
+                    ]
+                RETURN {{
+                    alert_key: alert._key,
+                    alert_id: alert._id,
+                    alert_name: alert.name,
+                    alert_type: alert.alertType,
+                    alert_severity: alert.severity,
+                    alert_status: alert.status,
+                    created: alert.created,
+                    source_type: isDevice ? "device" : "software",
+                    source_name: source.name,
+                    source_id: source._id,
+                    devices: (
+                        FOR dev IN hostDevices
+                            RETURN {{ id: dev._id, name: dev.name, type: dev.type }}
+                    ),
+                    software: relatedSoftware,
+                    locations: locations
+                }}
+        """
+        bind_vars = {
+            "tenant_id": tenant_id,
+            "status": status,
+            "limit": limit,
+            "device_out_coll": device_out_coll,
+        }
+        return list(self.database.aql.execute(query, bind_vars=bind_vars))
 
     def run_alert_simulation_demo(self, tenant_id: str, num_alerts: int = 5) -> List[Dict]:
         """Run a complete alert simulation demonstration."""

@@ -569,6 +569,268 @@ class TestTenantConfiguration(unittest.TestCase):
             shutil.rmtree(temp_root, ignore_errors=True)
 
 
+class TestAlertMonitoring(unittest.TestCase):
+    """Test alert monitoring, trending, correlation, and visualizer alert queries."""
+
+    def setUp(self):
+        # AlertSimulator builds the production config, which demands credentials even
+        # when a database is injected. Nothing connects here, so placeholders do; they
+        # also override any real credentials loaded from .env. The config is cached
+        # globally, so it is cleared before and restored after each test.
+        from unittest import mock
+
+        import src.config.config_management as config_management
+
+        env = mock.patch.dict(os.environ, {
+            "ARANGO_ENDPOINT": "http://127.0.0.1:1",
+            "ARANGO_USERNAME": "test",
+            "ARANGO_PASSWORD": "test",
+            "ARANGO_DATABASE": "test",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(setattr, config_management, "config", config_management.config)
+        config_management.config = None
+
+    def _make_fake_db(self, aql_responses=None):
+        aql_calls = []
+        responses = list(aql_responses or [])
+
+        class FakeAQL:
+            def execute(self, query, bind_vars=None):
+                aql_calls.append((query, bind_vars or {}))
+                if responses:
+                    return iter(responses.pop(0))
+                return iter([])
+
+        class FakeCollection:
+            def __init__(self, name):
+                self.name = name
+
+        class FakeDB:
+            def __init__(self):
+                self.aql = FakeAQL()
+
+            def collection(self, name):
+                return FakeCollection(name)
+
+        return FakeDB(), aql_calls
+
+    def test_alert_monitoring_status_and_trends(self):
+        """get_alert_status and get_alert_trends use parameterized AQL and validate args."""
+        from src.config.config_management import NamingConvention
+        from src.simulation.alert_simulator import AlertSimulator
+
+        fake_db, aql_calls = self._make_fake_db(
+            aql_responses=[
+                [],  # empty status query
+                [{
+                    "total_alerts": 4,
+                    "by_status": {"active": 3, "resolved": 1},
+                    "by_severity": {"critical": 2, "warning": 2},
+                    "by_type": {"hardware": 2, "software": 2},
+                    "recent_active": [{"key": "t1:alert_1", "severity": "critical"}],
+                }],
+                [{
+                    "bucket_start": 1700000400,
+                    "bucket_end": 1700004000,
+                    "total": 4,
+                    "active": 3,
+                    "acknowledged": 0,
+                    "resolved": 1,
+                    "by_severity": {"critical": 2, "warning": 2, "info": 0},
+                    "by_type": {"hardware": 2, "software": 2},
+                }],
+            ]
+        )
+        simulator = AlertSimulator(NamingConvention.CAMEL_CASE, database=fake_db)
+
+        with self.assertRaises(ValueError):
+            simulator.get_alert_status("t1", recent_limit=0)
+        with self.assertRaises(ValueError):
+            simulator.get_alert_trends("t1", bucket_seconds=0)
+        with self.assertRaises(ValueError):
+            simulator.get_alert_trends("t1", bucket_seconds=60, window_seconds=-10)
+
+        empty = simulator.get_alert_status("t1")
+        self.assertEqual(empty["total_alerts"], 0)
+        self.assertEqual(empty["active"], 0)
+        self.assertEqual(empty["by_severity"], {"critical": 0, "warning": 0, "info": 0})
+        self.assertEqual(empty["recent_active"], [])
+
+        populated = simulator.get_alert_status("t1", status="active", severity="critical", recent_limit=5)
+        self.assertEqual(populated["total_alerts"], 4)
+        self.assertEqual(populated["active"], 3)
+        self.assertEqual(populated["resolved"], 1)
+        self.assertEqual(populated["by_severity"]["critical"], 2)
+        self.assertEqual(populated["by_severity"]["info"], 0)
+        self.assertEqual(aql_calls[1][1], {
+            "tenant_id": "t1",
+            "status": "active",
+            "severity": "critical",
+            "recent_limit": 5,
+        })
+
+        trends = simulator.get_alert_trends(
+            "t1", bucket_seconds=3600, window_seconds=7200, reference_time=1700010000
+        )
+        self.assertEqual(len(trends), 1)
+        self.assertEqual(trends[0]["total"], 4)
+        trend_query, trend_binds = aql_calls[2]
+        self.assertIn("FLOOR(a.created / @bucket_seconds)", trend_query)
+        self.assertEqual(trend_binds, {
+            "tenant_id": "t1",
+            "since": 1700002800,
+            "bucket_seconds": 3600,
+        })
+
+    def test_alert_correlation_query_covers_devices_software_and_locations(self):
+        """get_alert_correlations traverses devices, software, and locations with cluster WITH."""
+        from src.config.config_management import NamingConvention
+        from src.simulation.alert_simulator import AlertSimulator
+
+        fake_db, aql_calls = self._make_fake_db(
+            aql_responses=[
+                [{
+                    "alert_key": "t1:alert_1",
+                    "alert_id": "Alert/t1:alert_1",
+                    "alert_name": "Critical Hardware: Router-1",
+                    "alert_type": "hardware",
+                    "alert_severity": "critical",
+                    "alert_status": "active",
+                    "created": 1700000500,
+                    "source_type": "device",
+                    "source_name": "Router-1",
+                    "source_id": "DeviceProxyOut/t1:device1",
+                    "devices": [{"id": "DeviceProxyOut/t1:device1", "name": "Router-1", "type": "router"}],
+                    "software": [{"id": "SoftwareProxyIn/t1:sw1", "name": "IOS", "type": "os", "version": "15"}],
+                    "locations": [{"id": "Location/t1:loc1", "key": "t1:loc1", "name": "NYC DC", "address": "1 Main"}],
+                }],
+                [],
+            ]
+        )
+        simulator = AlertSimulator(NamingConvention.CAMEL_CASE, database=fake_db)
+
+        with self.assertRaises(ValueError):
+            simulator.get_alert_correlations("")
+        with self.assertRaises(ValueError):
+            simulator.get_alert_correlations("t1", limit=0)
+
+        rows = simulator.get_alert_correlations("t1", status="active", limit=25)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["locations"][0]["name"], "NYC DC")
+
+        corr_query, corr_binds = aql_calls[0]
+        self.assertIn(
+            "WITH Alert, DeviceProxyOut, SoftwareProxyOut, Software, SoftwareProxyIn, Location",
+            corr_query,
+        )
+        self.assertIn("hasAlert", corr_query)
+        self.assertIn("hasLocation", corr_query)
+        self.assertIn("hasDeviceSoftware", corr_query)
+        self.assertIn("hasVersion", corr_query)
+        self.assertNotIn("PRUNE", corr_query)
+        self.assertEqual(corr_binds, {
+            "tenant_id": "t1",
+            "status": "active",
+            "limit": 25,
+            "device_out_coll": "DeviceProxyOut",
+        })
+
+        # Verify snake_case naming convention resolves snake_case collection names
+        snake_sim = AlertSimulator(NamingConvention.SNAKE_CASE, database=fake_db)
+        snake_sim.get_alert_correlations("t1")
+        snake_query, snake_binds = aql_calls[1]
+        self.assertIn("WITH alert, device_proxy_out, software_proxy_out, software, software_proxy_in, location", snake_query)
+        self.assertEqual(snake_binds["device_out_coll"], "device_proxy_out")
+
+    def test_visualizer_saved_and_graph_alert_queries(self):
+        """saved_queries.json and install_graph_queries provide alert monitoring + canvas queries."""
+        import json
+
+        from scripts.setup.install_visualizer import install_graph_queries
+
+        saved_path = Path(__file__).resolve().parent.parent.parent / "docs" / "visualizer" / "saved_queries.json"
+        saved = json.loads(saved_path.read_text(encoding="utf-8"))
+        by_key = {entry["_key"]: entry for entry in saved}
+
+        for req_key in ("alert_realtime_status", "alert_trending", "alert_correlation_full"):
+            self.assertIn(req_key, by_key)
+            self.assertIn("tenantId", by_key[req_key]["bindVariables"])
+
+        self.assertIn("FLOOR(a.created / @bucketSeconds)", by_key["alert_trending"]["queryText"])
+        corr_aql = by_key["alert_correlation_full"]["queryText"]
+        self.assertTrue(corr_aql.startswith("WITH Alert, DeviceProxyOut, SoftwareProxyOut, Software, SoftwareProxyIn, Location"))
+        self.assertIn("hasLocation", corr_aql)
+        self.assertIn("hasDeviceSoftware", corr_aql)
+
+        # Verify install_graph_queries installs a canvas-renderable RETURN p alert query
+        stored_docs = {}
+
+        class FakeColl:
+            def __init__(self, name):
+                self.name = name
+                self.docs = []
+                stored_docs[name] = self.docs
+
+            def count(self):
+                return len(self.docs)
+
+            def find(self, filt):
+                return [d for d in self.docs if all(d.get(k) == v for k, v in filt.items())]
+
+            def insert(self, doc):
+                copy = dict(doc)
+                copy.setdefault("_key", f"k{len(self.docs) + 1}")
+                copy.setdefault("_id", f"{self.name}/{copy['_key']}")
+                self.docs.append(copy)
+                return copy
+
+            def replace(self, doc, check_rev=False):
+                for idx, cur in enumerate(self.docs):
+                    if cur.get("_key") == doc.get("_key"):
+                        self.docs[idx] = dict(doc)
+                        return doc
+                self.docs.append(dict(doc))
+                return doc
+
+            def delete(self, key):
+                self.docs[:] = [d for d in self.docs if d.get("_key") != key]
+
+        class FakeVisualizerDB:
+            def __init__(self):
+                self.cols = {}
+                self.aql = type("A", (), {"execute": lambda _self, _q: iter(["tenant_1"])})()
+
+            def has_collection(self, name):
+                return name in self.cols
+
+            def create_collection(self, name, edge=False, system=False):
+                self.cols[name] = FakeColl(name)
+
+            def collection(self, name):
+                if name not in self.cols:
+                    self.cols[name] = FakeColl(name)
+                return self.cols[name]
+
+        viz_db = FakeVisualizerDB()
+        viz_db.collection("DeviceProxyIn").insert({"_key": "tenant_1:device1", "tenantId": "tenant_1"})
+
+        installed = install_graph_queries(
+            viz_db,
+            "network_assets_smartgraph",
+            {"Alert", "DeviceProxyOut", "Location", "SoftwareProxyIn", "SoftwareProxyOut"},
+            {"hasAlert", "hasLocation", "hasDeviceSoftware", "hasConnection", "hasVersion"},
+        )
+        self.assertGreaterEqual(installed, 5)
+        alert_canvas = [q for q in stored_docs["_queries"] if q["name"] == "Active Alerts & Impacted Assets"]
+        self.assertEqual(len(alert_canvas), 1)
+        self.assertIn("WITH ", alert_canvas[0]["queryText"])
+        self.assertIn("LIMIT 200", alert_canvas[0]["queryText"])
+        self.assertIn("RETURN p", alert_canvas[0]["queryText"])
+        self.assertEqual(alert_canvas[0]["bindVariables"]["status"], "active")
+
+
 class TestDataGeneration(unittest.TestCase):
     """Test data generation functionality."""
 
@@ -893,6 +1155,7 @@ def run_test_suite():
     test_classes = [
         TestConfigurationManagement,
         TestTenantConfiguration,
+        TestAlertMonitoring,
         TestDataGeneration,
         TestOWLRDFCompliance,
         TestFileManagement,
