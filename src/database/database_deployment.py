@@ -89,7 +89,9 @@ def delete_unified_smartgraph(
     Args:
         database: Connected python-arango StandardDatabase instance.
         name: Graph name (defaults to ``DatabaseConstants.UNIFIED_SMARTGRAPH_NAME``).
-        drop_collections: When True, also drop the graph's non-satellite collections.
+        drop_collections: When True, also drop the graph's non-satellite collections
+            that no other graph uses. Satellite collections (the shared taxonomy)
+            are always kept.
         ignore_missing: When True, return False if the graph does not exist; when
             False, raise ValueError if missing.
 
@@ -115,15 +117,52 @@ def delete_unified_smartgraph(
             return False
         raise ValueError(f"Unified SmartGraph '{name}' does not exist")
 
-    database.delete_graph(name, ignore_missing=ignore_missing, drop_collections=drop_collections)
+    # ArangoDB's own dropCollections also drops satellite collections that no other
+    # graph uses, which would take the shared taxonomy with it. So delete the graph
+    # alone, then drop only its non-satellite collections.
+    to_drop: List[str] = []
+    if drop_collections:
+        graph = database.graph(name)
+        props = {
+            coll: database.collection(coll).properties()
+            for coll in _graph_collections(graph)
+            if database.has_collection(coll)
+        }
+        # Satellites are recognised by their replication factor (graph properties do not
+        # list them). Collections that follow another's sharding (shard_like) go first:
+        # ArangoDB refuses to drop a prototype while other collections still follow it.
+        to_drop = sorted(
+            (coll for coll, p in props.items() if p.get("replication_factor") != "satellite"),
+            key=lambda coll: (props[coll].get("shard_like") is None, coll),
+        )
+
+    database.delete_graph(name, ignore_missing=ignore_missing, drop_collections=False)
 
     if database.has_graph(name):
         raise RuntimeError(f"Graph '{name}' still exists after delete_graph()")
+
+    if to_drop:
+        in_other_graphs = set()
+        for other in database.graphs():
+            in_other_graphs |= _graph_collections(database.graph(other["name"]))
+        for coll in to_drop:
+            if coll not in in_other_graphs and database.has_collection(coll):
+                database.delete_collection(coll)
 
     logger.info(
         f"[DONE] Deleted unified SmartGraph '{name}' (drop_collections={drop_collections})"
     )
     return True
+
+
+def _graph_collections(graph) -> set:
+    """Every edge and vertex collection a python-arango graph uses."""
+    collections = set(graph.vertex_collections())
+    for definition in graph.edge_definitions():
+        collections.add(definition["edge_collection"])
+        collections.update(definition["from_vertex_collections"])
+        collections.update(definition["to_vertex_collections"])
+    return collections
 
 
 class DatabaseDeployment:

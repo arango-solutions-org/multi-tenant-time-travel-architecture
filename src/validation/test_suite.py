@@ -289,25 +289,103 @@ class TestTenantConfiguration(unittest.TestCase):
         """delete_unified_smartgraph deletes the graph and verifies removal (FR3.3)."""
         from src.database.database_deployment import delete_unified_smartgraph
 
+        # Edge definitions per graph. Device is the SmartGraph's sharding prototype,
+        # Class its satellite.
+        unified = [
+            {"edge_collection": "hasLocation", "from_vertex_collections": ["Device"],
+             "to_vertex_collections": ["Location"]},
+            {"edge_collection": "type", "from_vertex_collections": ["Device"],
+             "to_vertex_collections": ["Class"]},
+        ]
+        other_graph = [
+            {"edge_collection": "subClassOf", "from_vertex_collections": ["Class"],
+             "to_vertex_collections": ["Class"]},
+            {"edge_collection": "hasLocation", "from_vertex_collections": ["Device"],
+             "to_vertex_collections": ["Location"]},
+        ]
+        collection_props = {
+            "Device": {"replication_factor": 1, "shard_like": None},
+            "Location": {"replication_factor": 1, "shard_like": "Device"},
+            "hasLocation": {"replication_factor": 1, "shard_like": "Device"},
+            "type": {"replication_factor": 1, "shard_like": "Device"},
+            "Class": {"replication_factor": "satellite", "shard_like": None},
+            "subClassOf": {"replication_factor": "satellite", "shard_like": None},
+        }
+
+        class FakeGraph:
+            def __init__(self, edge_defs):
+                self.edge_defs = edge_defs
+
+            def edge_definitions(self):
+                return self.edge_defs
+
+            def vertex_collections(self):
+                return sorted({v for d in self.edge_defs
+                               for v in d["from_vertex_collections"] + d["to_vertex_collections"]})
+
+        class FakeCollection:
+            def __init__(self, name):
+                self.name = name
+
+            def properties(self):
+                return collection_props[self.name]
+
         class FakeDatabase:
             def __init__(self, graphs, sticky=False):
-                self.graphs = set(graphs)
+                self.graph_specs = dict.fromkeys(graphs, unified) if isinstance(graphs, set) else dict(graphs)
                 self.sticky = sticky
                 self.calls = []
+                self.collections_present = {"Device", "Location", "hasLocation", "type", "Class", "subClassOf"}
+                self.dropped = []
 
             def has_graph(self, name):
-                return name in self.graphs
+                return name in self.graph_specs
+
+            def graph(self, name):
+                return FakeGraph(self.graph_specs[name])
+
+            def graphs(self):
+                return [{"name": n} for n in self.graph_specs]
 
             def delete_graph(self, name, ignore_missing=False, drop_collections=None):
                 self.calls.append((name, ignore_missing, drop_collections))
                 if not self.sticky:
-                    self.graphs.discard(name)
+                    self.graph_specs.pop(name, None)
                 return True
+
+            def has_collection(self, name):
+                return name in self.collections_present
+
+            def collection(self, name):
+                return FakeCollection(name)
+
+            def delete_collection(self, name):
+                # ArangoDB refuses to drop a sharding prototype while others follow it
+                followers = [c for c in self.collections_present
+                             if collection_props[c]["shard_like"] == name]
+                if followers:
+                    raise RuntimeError(f"{name} still has followers {followers}")
+                self.collections_present.discard(name)
+                self.dropped.append(name)
 
         db = FakeDatabase({"network_assets_smartgraph"})
         self.assertTrue(delete_unified_smartgraph(db, drop_collections=True))
-        self.assertEqual(db.calls, [("network_assets_smartgraph", True, True)])
+        self.assertEqual(db.calls, [("network_assets_smartgraph", True, False)])
         self.assertFalse(db.has_graph("network_assets_smartgraph"))
+        # The satellite Class is kept even with no other graph using it, and the
+        # prototype Device is dropped after the collections that follow it
+        self.assertEqual(sorted(db.dropped), ["Device", "Location", "hasLocation", "type"])
+        self.assertEqual(db.dropped[-1], "Device")
+
+        # Collections another graph still uses are kept as well
+        shared = FakeDatabase({"network_assets_smartgraph": unified, "taxonomy_satellite_graph": other_graph})
+        self.assertTrue(delete_unified_smartgraph(shared, drop_collections=True))
+        self.assertEqual(sorted(shared.dropped), ["type"])
+
+        # Without drop_collections nothing is dropped
+        plain = FakeDatabase({"network_assets_smartgraph"})
+        self.assertTrue(delete_unified_smartgraph(plain))
+        self.assertEqual(plain.dropped, [])
 
         # Missing graph returns False when ignore_missing=True, raises when False
         self.assertFalse(delete_unified_smartgraph(db, ignore_missing=True))
