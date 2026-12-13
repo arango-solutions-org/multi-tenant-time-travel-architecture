@@ -289,6 +289,26 @@ class TestTenantConfiguration(unittest.TestCase):
 class TestAlertMonitoring(unittest.TestCase):
     """Test alert monitoring, trending, correlation, and visualizer alert queries."""
 
+    def setUp(self):
+        # AlertSimulator builds the production config, which demands credentials even
+        # when a database is injected. Nothing connects here, so placeholders do; they
+        # also override any real credentials loaded from .env. The config is cached
+        # globally, so it is cleared before and restored after each test.
+        from unittest import mock
+
+        import src.config.config_management as config_management
+
+        env = mock.patch.dict(os.environ, {
+            "ARANGO_ENDPOINT": "http://127.0.0.1:1",
+            "ARANGO_USERNAME": "test",
+            "ARANGO_PASSWORD": "test",
+            "ARANGO_DATABASE": "test",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(setattr, config_management, "config", config_management.config)
+        config_management.config = None
+
     def _make_fake_db(self, aql_responses=None):
         aql_calls = []
         responses = list(aql_responses or [])
@@ -444,6 +464,7 @@ class TestAlertMonitoring(unittest.TestCase):
     def test_visualizer_saved_and_graph_alert_queries(self):
         """saved_queries.json and install_graph_queries provide alert monitoring + canvas queries."""
         import json
+
         from scripts.setup.install_visualizer import install_graph_queries
 
         saved_path = Path(__file__).resolve().parent.parent.parent / "docs" / "visualizer" / "saved_queries.json"
