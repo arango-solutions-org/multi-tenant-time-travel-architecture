@@ -281,6 +281,7 @@ class TaxonomyGenerator:
             # Create type edge using actual generated class document key
             edge = self._create_type_edge(
                 from_entity=device,
+                from_collection=self.app_config.get_collection_name("devices"),
                 to_class_doc_key=self.class_key_mapping[class_key],  # Use actual document key
                 tenant_id=tenant_id,
                 confidence=self._calculate_classification_confidence(device, class_key)
@@ -328,6 +329,7 @@ class TaxonomyGenerator:
             # Create type edge using actual generated class document key
             edge = self._create_type_edge(
                 from_entity=software,
+                from_collection=self.app_config.get_collection_name("software"),
                 to_class_doc_key=self.class_key_mapping[class_key],  # Use actual document key
                 tenant_id=tenant_id,
                 confidence=self._calculate_classification_confidence(software, class_key)
@@ -408,9 +410,14 @@ class TaxonomyGenerator:
 
         return rng.choice(["application_software", "system_software"])
 
-    def _create_type_edge(self, from_entity: Dict[str, Any], to_class_doc_key: str,
-                         tenant_id: str, confidence: float) -> Dict[str, Any]:
-        """Create a type edge document."""
+    def _create_type_edge(self, from_entity: Dict[str, Any], from_collection: str,
+                         to_class_doc_key: str, tenant_id: str,
+                         confidence: float) -> Dict[str, Any]:
+        """Create a type edge from a Device or Software document to a Class.
+
+        ``from_collection`` names the collection ``from_entity`` lives in, so
+        software classifications start in Software rather than Device.
+        """
         # Generate SmartGraph-compatible key with tenantId prefix (type collection is part of SmartGraph)
         edge_key = f"{tenant_id}:type_{uuid.uuid4().hex[:8]}"
 
@@ -418,7 +425,7 @@ class TaxonomyGenerator:
         edge = {
             "_key": edge_key,
             "_id": f"{self.app_config.get_collection_name('types')}/{edge_key}",
-            "_from": f"{self.app_config.get_collection_name('devices')}/{from_entity['_key']}",
+            "_from": f"{from_collection}/{from_entity['_key']}",
             "_to": f"{self.app_config.get_collection_name('classes')}/{to_class_doc_key}",
             "relationshipType": "instanceOf",
             "confidence": confidence,

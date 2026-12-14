@@ -860,6 +860,40 @@ class TestDataGeneration(unittest.TestCase):
         # Should be reasonable length
         self.assertLess(len(key), 50)
 
+    def test_type_edges_start_in_the_classified_collection(self):
+        """Device type edges start in Device, software type edges in Software."""
+        from unittest import mock
+
+        import src.config.config_management as config_management
+        from src.data_generation.taxonomy_generator import TaxonomyGenerator
+
+        # TaxonomyGenerator builds the production config, which demands credentials.
+        # Nothing connects here, so placeholders do; the cached config is reset after.
+        env = mock.patch.dict(os.environ, {
+            "ARANGO_ENDPOINT": "http://127.0.0.1:1",
+            "ARANGO_USERNAME": "test",
+            "ARANGO_PASSWORD": "test",
+            "ARANGO_DATABASE": "test",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(setattr, config_management, "config", config_management.config)
+        config_management.config = None
+
+        generator = TaxonomyGenerator()
+        generator.generate_shared_taxonomy()
+        tenant_id = self.tenant_config.tenant_id
+        devices = [{"_key": f"{tenant_id}:device_1", "type": "router", "name": "r1"}]
+        software = [{"_key": f"{tenant_id}:software_1", "type": "web_server", "name": "nginx"}]
+
+        device_edges = generator.generate_device_classifications(devices, tenant_id)
+        software_edges = generator.generate_software_classifications(software, tenant_id)
+
+        self.assertEqual([e["_from"] for e in device_edges], [f"Device/{tenant_id}:device_1"])
+        self.assertEqual([e["_from"] for e in software_edges], [f"Software/{tenant_id}:software_1"])
+        for edge in device_edges + software_edges:
+            self.assertTrue(edge["_to"].startswith("Class/"))
+
     def test_random_data_generator_device_types(self):
         """Test random data generator device type selection."""
         from src.data_generation.data_generation_config import DataGenerationLimits, NetworkConfig
