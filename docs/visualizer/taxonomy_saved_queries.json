@@ -47,8 +47,8 @@
     "_key": "taxonomy_devices_by_class",
     "title": "Taxonomy: Devices Classified as Type",
     "name": "Taxonomy: Devices Classified as Type",
-    "description": "Find all devices that are classified as a specific taxonomy class",
-    "queryText": "FOR cls IN Class\n  FILTER cls.name == @className\n  FOR device, edge IN 1..1 INBOUND cls type\n    FILTER IS_SAME_COLLECTION('Device', device)\n    RETURN {\n      device: device.name,\n      type: device.type,\n      ip: device.ipAddress,\n      tenant: device.tenantId,\n      confidence: edge.confidence\n    }",
+    "description": "Find all devices classified as a taxonomy class or any of its subclasses, so a parent class such as NetworkDevice lists every router, switch and access point. Each row names the specific class the device is classified under.",
+    "queryText": "// The class and all its subclasses: devices are classified under the most specific\n// class (CoreRouter, IndoorAP, ...), so a parent such as NetworkDevice has no type\n// edges of its own.\nLET classes = (\n  FOR root IN Class\n    FILTER root.name == @className\n    FOR c IN 0..10 INBOUND root subClassOf\n      OPTIONS { order: \"bfs\", uniqueVertices: \"global\" }\n      RETURN DISTINCT c\n)\nFOR cls IN classes\n  FOR device, edge IN 1..1 INBOUND cls type\n    FILTER IS_SAME_COLLECTION('Device', device)\n    RETURN {\n      device: device.name,\n      type: device.type,\n      ip: device.ipAddress,\n      tenant: device.tenantId,\n      class: cls.name,\n      confidence: edge.confidence\n    }",
     "bindVariables": {
       "className": "NetworkDevice"
     }
